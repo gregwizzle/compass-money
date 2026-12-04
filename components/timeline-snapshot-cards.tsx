@@ -100,6 +100,28 @@ export const TIMELINE_CREDIT_CYCLES: TimelineCreditCycle[] = [
     minimumDue: 120,
     isPastDue: false,
   },
+  {
+    id: "amex-cycle-dec",
+    cardLabel: "Amex",
+    lastFour: "9012",
+    cycleLabel: "Oct 18 - Nov 17",
+    newSpending: 480,
+    reservedPaymentFunds: 480,
+    dueDateLabel: "Dec 16",
+    minimumDue: 40,
+    isPastDue: false,
+  },
+  {
+    id: "visa-cycle-dec",
+    cardLabel: "Visa",
+    lastFour: "7781",
+    cycleLabel: "Oct 27 - Nov 26",
+    newSpending: 220,
+    reservedPaymentFunds: 60,
+    dueDateLabel: "Dec 21",
+    minimumDue: 75,
+    isPastDue: false,
+  },
 ]
 
 const CARD_SHELL = "border-slate-300/70 bg-white shadow-[0_2px_10px_rgba(15,23,42,0.06)]"

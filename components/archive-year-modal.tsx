@@ -65,7 +65,7 @@ export function ArchiveYearModal({
                 Recurring bills, living expenses, and income from your Bills &amp; Income page roll
                 into {nextYear} so you don&apos;t rebuild from scratch.
                 <span className="mt-1.5 block text-[13px] italic text-slate-500">
-                  (One-time purchases stay with {year} only.)
+                  (One-time planned spending stays with {year} only.)
                 </span>
               </p>
             </div>

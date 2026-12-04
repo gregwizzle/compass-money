@@ -16,17 +16,19 @@ export type SnapshotBill = {
   /** Shown in upcoming list (e.g. Netflix → Streaming & Subscriptions). */
   listName: string
   dueDay: number
-  /** Whole dollars */
+  /** Whole dollars budgeted for the bill. */
   amount: number
+  /** Whole dollars actually paid, once the payment is known. */
+  actualAmount?: number
   paymentMode: "autodraft" | "manual"
 }
 
 /** Core monthly bills from spec + demo-only Gym + extra upcoming rows for “… N more …”. */
 export const SNAPSHOT_BILLS: SnapshotBill[] = [
   { id: "rent", listName: "Rent or Mortgage", dueDay: 1, amount: 1650, paymentMode: "autodraft" },
-  { id: "auto-ins", listName: "Auto Insurance", dueDay: 5, amount: 138, paymentMode: "autodraft" },
+  { id: "auto-ins", listName: "Auto Insurance", dueDay: 5, amount: 138, actualAmount: 104, paymentMode: "autodraft" },
   { id: "internet", listName: "Internet", dueDay: 10, amount: 75, paymentMode: "autodraft" },
-  { id: "electric", listName: "Electric", dueDay: 12, amount: 120, paymentMode: "autodraft" },
+  { id: "electric", listName: "Electric", dueDay: 12, amount: 120, actualAmount: 145, paymentMode: "autodraft" },
   { id: "water-trash", listName: "Water & Trash", dueDay: 15, amount: 60, paymentMode: "autodraft" },
   { id: "netflix", listName: "Netflix", dueDay: 18, amount: 25, paymentMode: "autodraft" },
   { id: "gym", listName: "Gym Membership", dueDay: 19, amount: 55, paymentMode: "autodraft" },

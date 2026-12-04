@@ -7,6 +7,7 @@ import { CATEGORY_GLYPH } from "@/components/roadmap-categories-grid"
 import { HeaderYearControl } from "@/components/header-year-control"
 import { amountInter, myJourneyNav } from "@/lib/fonts"
 import { resolveDashboardRoute } from "@/lib/dashboard-nav"
+import { useStashBalance } from "@/lib/stash-balance"
 import { cn } from "@/lib/utils"
 
 /** Single grey rule between metric cells — spans full cell height. */
@@ -65,6 +66,7 @@ function MetricsCell({
 
 function MetricsStrip() {
   const { Icon: OweIcon } = CATEGORY_GLYPH.subscriptions
+  const { stashBalance } = useStashBalance()
   const metricIconGrey = "text-slate-500"
 
   return (
@@ -74,7 +76,7 @@ function MetricsStrip() {
     >
       <MetricsCell
         label="Stash"
-        value={4200}
+        value={stashBalance}
         valueClass="text-slate-600"
         icon={Receipt}
         iconClassName={metricIconGrey}
@@ -109,7 +111,9 @@ export function DashboardHeader() {
     pathname === "/bills-and-income" ||
     pathname.startsWith("/bills-and-income/") ||
     pathname === "/captains-chair" ||
-    pathname.startsWith("/captains-chair/")
+    pathname.startsWith("/captains-chair/") ||
+    pathname === "/now" ||
+    pathname.startsWith("/now/")
 
   if (ownsCanvasHeader) return null
 

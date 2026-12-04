@@ -10,6 +10,7 @@ import {
   type MonthLabel,
 } from "@/lib/budget-month"
 import { amountInter } from "@/lib/fonts"
+import { usePlannedStashSpending, type PlannedStashSpending } from "@/lib/planned-stash-spending"
 import { SNAPSHOT_LIVING } from "@/lib/snapshot-demo-data"
 import { cn } from "@/lib/utils"
 
@@ -26,15 +27,6 @@ type RecurringBill = {
 }
 
 type LivingFund = { id: string; name: string; amount: number }
-
-type PlannedPurchase = {
-  id: string
-  name: string
-  amount: number
-  monthIndex: number
-  day: number
-  applyTo: BillApplyTo
-}
 
 type RecurringIncome = {
   id: string
@@ -96,11 +88,6 @@ const DEMO_LIVING: LivingFund[] = SNAPSHOT_LIVING.map((line) => ({
   amount: line.target,
 }))
 
-const DEMO_PURCHASES: PlannedPurchase[] = [
-  { id: "vacation", name: "Vacation", amount: 1500, monthIndex: 6, day: 10, applyTo: "direct-stash" },
-  { id: "car-repair", name: "Car Repair", amount: 800, monthIndex: 3, day: 12, applyTo: "direct-stash" },
-]
-
 const DEMO_INCOME: RecurringIncome[] = [
   { id: "pay-1", name: "Paycheck (1st)", amount: 2800, day: 1, months: [], applyTo: "starting-funds" },
   { id: "pay-2", name: "Paycheck (15th)", amount: 2800, day: 15, months: [], applyTo: "starting-funds" },
@@ -142,7 +129,7 @@ function fmtSignedStash(n: number) {
 function buildForecast(args: {
   recurringBills: RecurringBill[]
   livingFunds: LivingFund[]
-  purchases: PlannedPurchase[]
+  stashSpending: PlannedStashSpending[]
   recurringIncome: RecurringIncome[]
   windfalls: PlannedWindfall[]
 }): ForecastMonth[] {
@@ -165,14 +152,14 @@ function buildForecast(args: {
     }
   }
 
-  for (const purchase of args.purchases) {
-    const m = purchase.monthIndex
-    if (purchase.applyTo === "timeline-bill") {
-      timelineBillsByMonth[m]! += purchase.amount
+  for (const item of args.stashSpending) {
+    const m = item.monthIndex
+    if (item.applyTo === "timeline-bill") {
+      timelineBillsByMonth[m]! += item.amount
     } else {
       stashEventsByMonth[m]!.push({
-        label: `−$${purchase.amount.toLocaleString()} ${purchase.name}`,
-        amount: -purchase.amount,
+        label: `−$${item.amount.toLocaleString()} ${item.name}`,
+        amount: -item.amount,
       })
     }
   }
@@ -238,17 +225,18 @@ function buildForecast(args: {
  */
 export function YearForecastPanel({ budgetYear = DEFAULT_BUDGET_YEAR }: { budgetYear?: number }) {
   const [isArchiveOpen, setIsArchiveOpen] = useState(false)
+  const { stashSpending } = usePlannedStashSpending()
 
   const forecastMonths = useMemo(
     () =>
       buildForecast({
         recurringBills: DEMO_BILLS,
         livingFunds: DEMO_LIVING,
-        purchases: DEMO_PURCHASES,
+        stashSpending,
         recurringIncome: DEMO_INCOME,
         windfalls: DEMO_WINDFALLS,
       }),
-    [],
+    [stashSpending],
   )
 
   const dec31Projection = forecastMonths[11]?.stashBalance ?? STARTING_STASH

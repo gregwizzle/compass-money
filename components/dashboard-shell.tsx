@@ -3,6 +3,8 @@
 import { usePathname } from "next/navigation"
 import { AppSidebar } from "@/components/app-sidebar"
 import { DashboardHeader } from "@/components/dashboard-header"
+import { PlannedStashSpendingProvider } from "@/lib/planned-stash-spending"
+import { StashBalanceProvider } from "@/lib/stash-balance"
 import { cn } from "@/lib/utils"
 
 /**
@@ -15,9 +17,14 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const isBetaHybrid =
     pathname === "/timeline-beta" || pathname.startsWith("/timeline-beta/")
   const isSurgical =
-    pathname === "/captains-chair" || pathname.startsWith("/captains-chair/")
+    pathname === "/captains-chair" ||
+    pathname.startsWith("/captains-chair/") ||
+    pathname === "/now" ||
+    pathname.startsWith("/now/")
 
   return (
+    <PlannedStashSpendingProvider>
+    <StashBalanceProvider>
     <div className="flex min-h-screen flex-col items-center bg-[#B8D8EC] p-4">
       <div
         className={cn(
@@ -59,5 +66,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       </div>
       <div className="h-16 shrink-0" aria-hidden />
     </div>
+    </StashBalanceProvider>
+    </PlannedStashSpendingProvider>
   )
 }

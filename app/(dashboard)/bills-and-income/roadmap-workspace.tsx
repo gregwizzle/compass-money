@@ -18,6 +18,7 @@ import {
 import { amountInter } from "@/lib/fonts"
 import { SNAPSHOT_LIVING } from "@/lib/snapshot-demo-data"
 import { SNAPSHOT_LIVING_GLYPH } from "@/lib/snapshot-living-glyphs"
+import { usePlannedStashSpending } from "@/lib/planned-stash-spending"
 import { cn } from "@/lib/utils"
 
 type RoadmapTab = "my-bills" | "my-income"
@@ -48,15 +49,6 @@ type LivingFund = {
   id: string
   name: string
   amount: number
-}
-
-type PlannedPurchase = {
-  id: string
-  name: string
-  amount: number
-  monthIndex: number
-  day: number
-  applyTo: BillApplyTo
 }
 
 type RecurringIncome = {
@@ -108,8 +100,8 @@ const BLUEPRINT_INFO: Record<
     body: "Your monthly lifestyle allowances. These buckets are automatically funded at the start of every new Timeline month and carry forward year-to-year.",
   },
   purchase: {
-    title: "Planned Single Purchases",
-    body: "One-time expenses for 2026 only. Choose whether each purchase comes directly out of your Stash or hits a specific month's Timeline budget. These do not carry over into 2027.",
+    title: "Planned Spending",
+    body: "One-time expenses for 2026 only. Choose whether each one comes directly out of your Stash or hits a specific month's Timeline budget. These do not carry over into 2027.",
   },
   income: {
     title: "My Recurring Income",
@@ -127,7 +119,7 @@ const FORM_TITLES: Record<
 > = {
   bill: { add: "New Bill", edit: "Edit Bill" },
   living: { add: "New Living Expense", edit: "Edit Living Expense" },
-  purchase: { add: "Planned Purchase", edit: "Edit Purchase" },
+  purchase: { add: "Planned Spending", edit: "Edit Spending" },
   income: { add: "New Income", edit: "Edit Income" },
   windfall: { add: "Extra Cash", edit: "Edit Extra Cash" },
 }
@@ -181,25 +173,6 @@ const INITIAL_LIVING_FUNDS: LivingFund[] = SNAPSHOT_LIVING.map((line) => ({
   name: line.name,
   amount: line.target,
 }))
-
-const INITIAL_PURCHASES: PlannedPurchase[] = [
-  {
-    id: "vacation",
-    name: "Vacation",
-    amount: 1500,
-    monthIndex: 6,
-    day: 10,
-    applyTo: "direct-stash",
-  },
-  {
-    id: "car-repair",
-    name: "Car Repair",
-    amount: 800,
-    monthIndex: 3,
-    day: 12,
-    applyTo: "direct-stash",
-  },
-]
 
 const INITIAL_RECURRING_INCOME: RecurringIncome[] = [
   {
@@ -545,7 +518,7 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
   const [recurringBills, setRecurringBills] =
     useState<RecurringBill[]>(INITIAL_RECURRING_BILLS)
   const [livingFunds, setLivingFunds] = useState<LivingFund[]>(INITIAL_LIVING_FUNDS)
-  const [purchases, setPurchases] = useState<PlannedPurchase[]>(INITIAL_PURCHASES)
+  const { stashSpending, addStashSpending, updateStashSpending, removeStashSpending } = usePlannedStashSpending()
   const [recurringIncome, setRecurringIncome] =
     useState<RecurringIncome[]>(INITIAL_RECURRING_INCOME)
   const [windfalls, setWindfalls] = useState<PlannedWindfall[]>(INITIAL_WINDFALLS)
@@ -568,14 +541,14 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     () => sortRecurringByWhen(recurringIncome),
     [recurringIncome],
   )
-  const sortedPurchases = useMemo(
+  const sortedStashSpending = useMemo(
     () =>
-      [...purchases].sort((a, b) =>
+      [...stashSpending].sort((a, b) =>
         a.monthIndex !== b.monthIndex
           ? a.monthIndex - b.monthIndex
           : a.day - b.day,
       ),
-    [purchases],
+    [stashSpending],
   )
   const sortedWindfalls = useMemo(
     () =>
@@ -663,7 +636,7 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
       return true
     }
     if (kind === "purchase") {
-      const item = purchases.find((b) => b.id === id)
+      const item = stashSpending.find((b) => b.id === id)
       if (!item) return false
       setDraftName(item.name)
       setDraftAmount(String(item.amount))
@@ -732,7 +705,7 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     const { kind, mode } = formSession
     if (kind === "purchase" && isClosedBudgetMonth(m)) {
       const original =
-        mode === "edit" ? purchases.find((item) => item.id === formSession.id) : undefined
+        mode === "edit" ? stashSpending.find((item) => item.id === formSession.id) : undefined
       if (!original || original.monthIndex !== m) return
     }
 
@@ -753,10 +726,7 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
       } else if (kind === "living") {
         setLivingFunds((prev) => [...prev, { id, name, amount }])
       } else if (kind === "purchase") {
-        setPurchases((prev) => [
-          ...prev,
-          { id, name, amount, monthIndex: m, day, applyTo: draftBillApplyTo },
-        ])
+        addStashSpending({ name, amount, monthIndex: m, day, applyTo: draftBillApplyTo })
       } else if (kind === "income") {
         setRecurringIncome((prev) => [
           ...prev,
@@ -811,20 +781,13 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
         ),
       )
     } else if (kind === "purchase") {
-      setPurchases((prev) =>
-        prev.map((item) =>
-          item.id === id
-            ? {
-                ...item,
-                name,
-                amount,
-                monthIndex: m,
-                day,
-                applyTo: draftBillApplyTo,
-              }
-            : item,
-        ),
-      )
+      updateStashSpending(id, {
+        name,
+        amount,
+        monthIndex: m,
+        day,
+        applyTo: draftBillApplyTo,
+      })
     } else if (kind === "income") {
       setRecurringIncome((prev) =>
         prev.map((item) =>
@@ -867,7 +830,7 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     } else if (kind === "living") {
       setLivingFunds((prev) => prev.filter((item) => item.id !== id))
     } else if (kind === "purchase") {
-      setPurchases((prev) => prev.filter((item) => item.id !== id))
+      removeStashSpending(id)
     } else if (kind === "income") {
       setRecurringIncome((prev) => prev.filter((item) => item.id !== id))
     } else {
@@ -887,7 +850,7 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     isClosedBudgetMonth(MONTH_LABELS.indexOf(draftMonth)) &&
     !(
       formSession?.mode === "edit" &&
-      purchases.find((item) => item.id === formSession.id)?.monthIndex ===
+      stashSpending.find((item) => item.id === formSession.id)?.monthIndex ===
         MONTH_LABELS.indexOf(draftMonth)
     )
 
@@ -1072,14 +1035,14 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                 </SectionCard>
 
                 <SectionCard
-                  title="Planned Single Purchases"
-                  actionLabel="+ Planned Purchase"
+                  title="Planned Spending"
+                  actionLabel="+ Planned Spending"
                   onAction={() => openAddModal("purchase")}
                   onInfo={() => setInfoKind("purchase")}
-                  infoLabel="About Planned Single Purchases"
+                  infoLabel="About Planned Spending"
                 >
                   <PlanTable compact>
-                    {sortedPurchases.map((item) => (
+                    {sortedStashSpending.map((item) => (
                       <tr
                         key={item.id}
                         tabIndex={0}
@@ -1099,18 +1062,13 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                           {formatWhenOneOff(item.monthIndex, item.day)}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2 text-[12px]">
-                          <ApplyToBadge
-                            label={
-                              item.applyTo === "timeline-bill"
-                                ? "Timeline (Bills)"
-                                : "Direct Stash"
-                            }
-                            tone={
-                              item.applyTo === "timeline-bill"
-                                ? "sky"
-                                : "emerald"
-                            }
-                          />
+                          {item.applyTo === "direct-stash" ? (
+                            <span className="inline-flex rounded-[2px] border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide text-indigo-800">
+                              Stash
+                            </span>
+                          ) : (
+                            <ApplyToBadge label="Timeline (Bills)" tone="sky" />
+                          )}
                         </td>
                         <AmountCell>{fmtDollars(item.amount)}</AmountCell>
                       </tr>

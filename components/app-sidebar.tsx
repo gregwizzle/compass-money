@@ -12,6 +12,7 @@ import {
   dashboardReferNav,
   dashboardSecondaryNav,
 } from "@/lib/dashboard-nav"
+import { useStashBalance } from "@/lib/stash-balance"
 import { cn } from "@/lib/utils"
 import { ChevronRight, Landmark, LogOut, Receipt, type LucideIcon } from "lucide-react"
 
@@ -29,7 +30,7 @@ const SIDEBAR_SCOREBOARD: {
     label: "Stash",
     value: 4200,
     href: "/accounts",
-    valueClass: "text-slate-700",
+    valueClass: "text-indigo-800",
     icon: Receipt,
   },
   {
@@ -78,6 +79,7 @@ type AppSidebarProps = {
 
 export function AppSidebar({ variant = "default" }: AppSidebarProps) {
   const pathname = usePathname()
+  const { stashBalance } = useStashBalance()
   const initials = initialsFromName(DISPLAY_NAME)
   const ReferIcon = dashboardReferNav.icon
 
@@ -146,7 +148,7 @@ export function AppSidebar({ variant = "default" }: AppSidebarProps) {
                   row.valueClass,
                 )}
               >
-                {fmtSidebarCurrency(row.value)}
+                {fmtSidebarCurrency(row.id === "stash" ? stashBalance : row.value)}
               </span>
             </Link>
           )

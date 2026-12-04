@@ -2,7 +2,8 @@
 
 import { useMemo, useState, type ReactNode } from "react"
 import Link from "next/link"
-import { ArrowDown, ArrowRight, ChartColumn, Check, ChevronRight, ChevronsRight, ClipboardList, CreditCard, FileText, Lock, RefreshCw, ShipWheel, Sparkles, Star, X } from "lucide-react"
+import { useRouter } from "next/navigation"
+import { ArrowDown, ArrowRight, ChartColumn, ChevronRight, ChevronUp, ChevronsRight, ClipboardList, Clock, CreditCard, FileText, Info, Lock, RefreshCw, ShipWheel, Sparkles, Star, X } from "lucide-react"
 import { ReceivedCheckIcon } from "@/components/received-check-icon"
 import { TimelineIncomeTankCard } from "@/components/timeline-income-tank-card"
 import {
@@ -48,6 +49,16 @@ import {
 } from "@/lib/snapshot-demo-data"
 import { SNAPSHOT_LIVING_GLYPH } from "@/lib/snapshot-living-glyphs"
 import { amountInter, myJourneyNav } from "@/lib/fonts"
+import { usePlannedStashSpending, type PlannedStashSpendingApplyTo } from "@/lib/planned-stash-spending"
+import {
+  CreditPaymentClearingModal,
+  clearingPayment,
+  type CreditClearingDraft,
+  type CreditClearingSaveIntent,
+  type CreditClearingStatement,
+  type CreditPaymentPlanStatus,
+} from "@/components/credit-payment-clearing-modal"
+import { useStashBalance } from "@/lib/stash-balance"
 import { cn } from "@/lib/utils"
 
 type LogbookTab = "snapshot" | "plan" | "activity" | "cashout" | "income-tank"
@@ -76,6 +87,16 @@ type LogTxn = {
   billId?: string
 }
 
+type SavedCreditClearing = {
+  reserveUsed: number
+  fromMonthFunds: number
+  fromStash: number
+  remainingToStash: number
+  payment: number
+  /** User reminder that they sent the payment. Settlement waits for a real Activity match. */
+  markedPending: boolean
+}
+
 type IncomeLine = {
   id: string
   label: string
@@ -85,7 +106,6 @@ type IncomeLine = {
 }
 
 const TABS: { id: LogbookTab; label: string }[] = [
-  { id: "snapshot", label: "Now" },
   { id: "plan", label: "Budget" },
   { id: "activity", label: "Activity" },
   { id: "cashout", label: "Cashout" },
@@ -106,7 +126,7 @@ const BASE_CREDIT_CYCLES: CreditCycle[] = [
     cycleLabel: "Jan 18 - Feb 17",
     newSpending: 200,
     reservedPaymentFunds: 45,
-    dueDateLabel: "Apr 2",
+    dueDateLabel: "Nov 2",
     minimumDue: 120,
   },
   {
@@ -117,7 +137,7 @@ const BASE_CREDIT_CYCLES: CreditCycle[] = [
     cycleLabel: "Jan 12 - Feb 11",
     newSpending: 700,
     reservedPaymentFunds: 700,
-    dueDateLabel: "Apr 5",
+    dueDateLabel: "Nov 18",
     minimumDue: 45,
   },
   {
@@ -128,8 +148,30 @@ const BASE_CREDIT_CYCLES: CreditCycle[] = [
     cycleLabel: "Jan 20 - Feb 19",
     newSpending: 10,
     reservedPaymentFunds: 0,
-    dueDateLabel: "Apr 14",
+    dueDateLabel: "Nov 24",
     minimumDue: 45,
+  },
+  {
+    id: "amex-cycle-dec",
+    tier: 1,
+    cardLabel: "Amex",
+    lastFour: "9012",
+    cycleLabel: "Oct 18 - Nov 17",
+    newSpending: 480,
+    reservedPaymentFunds: 480,
+    dueDateLabel: "Dec 16",
+    minimumDue: 40,
+  },
+  {
+    id: "visa-cycle-dec",
+    tier: 1,
+    cardLabel: "Visa",
+    lastFour: "7781",
+    cycleLabel: "Oct 27 - Nov 26",
+    newSpending: 220,
+    reservedPaymentFunds: 60,
+    dueDateLabel: "Dec 21",
+    minimumDue: 75,
   },
   {
     id: "visa-open",
@@ -243,8 +285,6 @@ const ESCROW_SETTLEMENTS = [
   },
 ]
 
-const STASH_BALANCE = 4200
-
 const PLAN_BILLS: SnapshotBill[] = [
   ...SNAPSHOT_BILLS,
   ...EXTRA_BILL_NAMES.map((name, i) => ({
@@ -260,6 +300,22 @@ function fmtDollars(n: number) {
   return `$${Math.abs(n).toLocaleString()}`
 }
 
+/** Right-hand amount: the actual payment once it is known, otherwise the budget. */
+function billRowAmount(bill: SnapshotBill, status: BillStatus) {
+  if (status === "paid" && bill.actualAmount != null) return bill.actualAmount
+  return bill.amount
+}
+
+/** Quiet note when a finalized payment missed the budget. Absent when they match or the bill is still open. */
+function billVarianceNote(bill: SnapshotBill, status: BillStatus) {
+  if (status !== "paid" || bill.actualAmount == null || bill.actualAmount === bill.amount) return null
+  const over = bill.actualAmount > bill.amount
+  return {
+    dollars: fmtDollars(bill.actualAmount - bill.amount),
+    words: over ? " over budget" : " under budget",
+  }
+}
+
 function fmtSignedDollars(n: number) {
   const sign = n < 0 ? "-" : ""
   return `${sign}${fmtDollars(n)}`
@@ -269,9 +325,9 @@ function fmtSignedDollars(n: number) {
 const livingExpenseCols =
   "grid w-full grid-cols-[minmax(0,1fr)_5.75rem_4rem_5.25rem] items-center gap-x-1.5"
 
-/** Card, Payment, From Reserve, Additional Needed. */
+/** Card, From Reserve, +, From {month} funds, =, Payment. */
 const creditPayCols =
-  "grid w-full grid-cols-[minmax(0,1fr)_4.5rem_5.5rem_6rem] items-center gap-x-1.5"
+  "grid w-full grid-cols-[minmax(0,1fr)_4.5rem_1rem_5.25rem_1rem_3.25rem] items-center gap-x-0.5"
 
 /** Label plus a right-hand amount. The amount column matches the edit box so the three figures line up. */
 const livingEditCols = "grid grid-cols-[minmax(0,1fr)_4.75rem] items-center gap-x-3"
@@ -299,6 +355,9 @@ function creditNetworkPillClass(cardLabel: string) {
 /** Soft blue row highlight from the Now tab, with a little room inside the edge. */
 const budgetRowHover =
   "-mx-2 rounded-md px-2 transition-colors duration-150 hover:bg-sky-50/90 hover:shadow-[inset_0_0_0_1px_rgba(2,132,199,0.22)]"
+
+/** Wide enough for "Sep 28" so bill names stay clear of the date. */
+const billDateCol = "w-[3.75rem] shrink-0"
 
 function reserveKey(cycleId: string) {
   return `reserve:${cycleId}`
@@ -329,6 +388,29 @@ function fmtCreditDueDisplay(dueDateLabel: string) {
     return `${month} ${parts[1]}`
   }
   return dueDateLabel.trim()
+}
+
+function parseCreditDue(dueDateLabel: string): { monthIndex: number; day: number } | null {
+  const parts = dueDateLabel.trim().split(/\s+/).filter(Boolean)
+  if (parts.length < 2) return null
+  const token = parts[0]!.slice(0, 3)
+  const month = token.charAt(0).toUpperCase() + token.slice(1).toLowerCase()
+  const monthIndex = MONTH_LABELS.indexOf(month as MonthLabel)
+  const day = Number.parseInt(parts[1]!, 10)
+  if (monthIndex < 0 || !Number.isFinite(day)) return null
+  return { monthIndex, day }
+}
+
+/** Same cutoff as bills: a due date on or before the as-of day has already been paid. */
+function creditPaymentIsPaid(
+  due: { monthIndex: number; day: number },
+  selectedMonthIndex: number,
+  flags: { isArchived: boolean; isFuture: boolean },
+) {
+  if (due.monthIndex !== selectedMonthIndex) return false
+  if (flags.isArchived) return true
+  if (flags.isFuture) return false
+  return due.day <= SNAPSHOT_AS_OF_DAY
 }
 
 function tier1Status(cycle: CreditCycle) {
@@ -518,7 +600,7 @@ function BillStatusGutter({ status }: { status: BillStatus }) {
   }
   if (status === "autodraft") {
     return (
-      <span className="inline-flex w-[4.5rem] shrink-0 items-center justify-end gap-1 font-mono text-[10px] uppercase tracking-wide text-slate-400">
+      <span className="inline-flex w-[4.5rem] shrink-0 items-center justify-end gap-1 font-mono text-[10px] uppercase tracking-wide text-slate-700">
         <RefreshCw className="h-3 w-3 stroke-[1.8]" aria-hidden />
         Auto
       </span>
@@ -532,7 +614,7 @@ function BillStatusGutter({ status }: { status: BillStatus }) {
     )
   }
   return (
-    <span className="inline-flex w-[4.5rem] shrink-0 items-center justify-end font-mono text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+    <span className="inline-flex w-[4.5rem] shrink-0 items-center justify-end font-mono text-[10px] font-semibold uppercase tracking-wide text-orange-700/90">
       Pending
     </span>
   )
@@ -852,15 +934,19 @@ function CreditPaymentDetailsDialog({
  * Logbook inside the 1280px Surgical Cockpit.
  * Folder tabs stay on the canvas. Nothing on this page opens a drawer or modal.
  */
-export function LogbookWorkspace() {
+export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" }) {
+  const router = useRouter()
   const { selectedMonth, setSelectedMonth } = useMonthSelection()
+  const { stashBalance, adjustStash } = useStashBalance()
   const [allYearSelected, setAllYearSelected] = useState(false)
-  const [activeTab, setActiveTab] = useState<LogbookTab>("snapshot")
+  const [activeTab, setActiveTab] = useState<LogbookTab>(mode === "now" ? "snapshot" : "plan")
+  const [activityFocus, setActivityFocus] = useState<"all" | "unassigned">("all")
 
   const selectMonth = (month: MonthLabel) => {
     setSelectedMonth(month)
     setAllYearSelected(false)
-    setActiveTab("snapshot")
+    setActiveTab(mode === "now" ? "snapshot" : "plan")
+    setActivityFocus("all")
   }
 
   const selectAllYear = () => {
@@ -871,7 +957,19 @@ export function LogbookWorkspace() {
   const [budgets, setBudgets] = useState<Record<string, number>>({})
   const [billsReviewed, setBillsReviewed] = useState(false)
   const [planDetailsOpen, setPlanDetailsOpen] = useState(false)
+  const [billsTotalInfoOpen, setBillsTotalInfoOpen] = useState(false)
+  const [plannedSpendingInfoOpen, setPlannedSpendingInfoOpen] = useState(false)
+  const { stashSpending, addStashSpending, updateStashSpending } = usePlannedStashSpending()
+  const [purchaseOpen, setPurchaseOpen] = useState(false)
+  const [purchaseEditId, setPurchaseEditId] = useState<string | null>(null)
+  const [purchaseName, setPurchaseName] = useState("")
+  const [purchaseAmount, setPurchaseAmount] = useState("")
+  const [purchaseMonth, setPurchaseMonth] = useState<MonthLabel>("Dec")
+  const [purchaseDay, setPurchaseDay] = useState("1")
+  const [purchaseApplyTo, setPurchaseApplyTo] = useState<PlannedStashSpendingApplyTo>("direct-stash")
   const [creditPaymentDetailsOpen, setCreditPaymentDetailsOpen] = useState(false)
+  const [clearingStatement, setClearingStatement] = useState<CreditClearingStatement | null>(null)
+  const [savedClearings, setSavedClearings] = useState<Record<string, SavedCreditClearing>>({})
   const [planCardLink, setPlanCardLink] = useState<"bills" | "living" | "credit" | null>(null)
   const [shortfallAck, setShortfallAck] = useState(false)
   const [lockNote, setLockNote] = useState<string | null>(null)
@@ -888,7 +986,7 @@ export function LogbookWorkspace() {
   const [livingDeleteOpen, setLivingDeleteOpen] = useState(false)
   const [removedLivingIds, setRemovedLivingIds] = useState<Partial<Record<MonthLabel, string[]>>>({})
   const [livingNameOverrides, setLivingNameOverrides] = useState<Record<string, string>>({})
-  const [paidBillsCollapsed, setPaidBillsCollapsed] = useState(false)
+  const [paidBillsCollapsed, setPaidBillsCollapsed] = useState(true)
   const [addedBills, setAddedBills] = useState<SnapshotBill[]>([])
   const [newBillOpen, setNewBillOpen] = useState(false)
   const [newBillName, setNewBillName] = useState("")
@@ -926,6 +1024,42 @@ export function LogbookWorkspace() {
     const nextFirst = new Date(DEFAULT_BUDGET_YEAR, selectedMonthIndex + 1, 1)
     return Math.max(0, Math.ceil((nextFirst.getTime() - anchor.getTime()) / (24 * 60 * 60 * 1000)))
   }, [selectedMonthIndex])
+
+  const monthStashSpending = useMemo(
+    () =>
+      stashSpending
+        .filter((item) => item.monthIndex === selectedMonthIndex)
+        .sort((a, b) => a.day - b.day || a.name.localeCompare(b.name)),
+    [stashSpending, selectedMonthIndex],
+  )
+
+  const openStashSpending = (id?: string) => {
+    const existing = id ? stashSpending.find((item) => item.id === id) : undefined
+    setPurchaseEditId(existing?.id ?? null)
+    setPurchaseName(existing?.name ?? "")
+    setPurchaseAmount(existing ? String(existing.amount) : "")
+    setPurchaseMonth(existing ? (MONTH_LABELS[existing.monthIndex] ?? selectedMonth) : selectedMonth)
+    setPurchaseDay(existing ? String(existing.day) : "1")
+    setPurchaseApplyTo(existing?.applyTo ?? "direct-stash")
+    setPurchaseOpen(true)
+  }
+
+  const saveStashSpending = () => {
+    const name = purchaseName.trim()
+    const amount = Number.parseInt(purchaseAmount || "0", 10)
+    if (!name || !Number.isFinite(amount) || amount <= 0) return
+    const monthIndex = monthIndexFromLabel(purchaseMonth) ?? selectedMonthIndex
+    const day = Math.min(31, Math.max(1, Number.parseInt(purchaseDay || "1", 10) || 1))
+    const closed = getMonthStripFlags(monthIndex, { budgetYear: DEFAULT_BUDGET_YEAR }).isArchived
+    if (closed) {
+      const original = purchaseEditId ? stashSpending.find((item) => item.id === purchaseEditId) : undefined
+      if (!original || original.monthIndex !== monthIndex) return
+    }
+    const payload = { name, amount, monthIndex, day, applyTo: purchaseApplyTo }
+    if (purchaseEditId) updateStashSpending(purchaseEditId, payload)
+    else addStashSpending(payload)
+    setPurchaseOpen(false)
+  }
 
   const assignCategory = (txnId: string, categoryId: string | null) => {
     setAssignments((current) => ({ ...current, [txnId]: categoryId }))
@@ -1081,13 +1215,16 @@ export function LogbookWorkspace() {
     .sort((a, b) => creditDueSortKey(a.dueDateLabel!) - creditDueSortKey(b.dueDateLabel!))
   const tier2Open = cycles.filter((cycle) => cycle.tier === 2)
   const tier1Short = tier1Due.filter((cycle) => cycle.reservedPaymentFunds < cycle.minimumDue)
-  const creditPaymentRows = tier1Due.map((cycle) => {
-    const lastCycleTotalSpend = cycle.newSpending
-    const minDueFromIssuer = cycle.minimumDue
-    const fromReserve = cycle.reservedPaymentFunds
-    const payment = Math.max(lastCycleTotalSpend, minDueFromIssuer)
-    const additionalNeeded = Math.max(0, payment - fromReserve)
-    return { ...cycle, payment, fromReserve, additionalNeeded }
+  const creditPaymentRows = tier1Due.flatMap((cycle) => {
+    const due = cycle.dueDateLabel ? parseCreditDue(cycle.dueDateLabel) : null
+    if (!due || due.monthIndex !== selectedMonthIndex) return []
+    const saved = savedClearings[cycle.id]
+    const fromReserve = saved ? saved.reserveUsed : cycle.reservedPaymentFunds
+    const payment = saved ? saved.payment : Math.max(cycle.newSpending, cycle.minimumDue)
+    const additionalNeeded = saved ? saved.fromMonthFunds : Math.max(0, payment - fromReserve)
+    const markedPending = saved?.markedPending ?? false
+    const paid = !markedPending && creditPaymentIsPaid(due, selectedMonthIndex, selectedMonthFlags)
+    return [{ ...cycle, payment, fromReserve, additionalNeeded, paid, markedPending }]
   })
   const additionalFundsNeededForCards = creditPaymentRows.reduce(
     (sum, row) => sum + row.additionalNeeded,
@@ -1100,10 +1237,12 @@ export function LogbookWorkspace() {
     additionalFundsNeededForCards -
     unassignedSpent
   const projectedCashout = expectedNet + livingUnspent
-  const stashAfter = STASH_BALANCE + projectedCashout
+  const stashAfter = stashBalance + projectedCashout
 
   const activityRows = [...MONTH_ACTIVITY].sort((a, b) => b.day - a.day)
   const uncategorized = activityRows.filter((txn) => countsTowardMonth(txn) && !displayCategory(txn))
+  const unassignedCount = uncategorized.length
+  const visibleActivityRows = activityFocus === "unassigned" ? uncategorized : activityRows
   const recentRows = activityRows.map((txn) => {
     const patch = activityOverrides[txn.id]
     const categoryId = displayCategory(txn)
@@ -1167,7 +1306,10 @@ export function LogbookWorkspace() {
   const planBillTotals = useMemo(() => {
     const unpaid = budgetBills.filter((bill) => budgetBillStatus(bill) !== "paid")
     return {
-      total: budgetBills.reduce((sum, bill) => sum + bill.amount, 0),
+      total: budgetBills.reduce(
+        (sum, bill) => sum + billRowAmount(bill, budgetBillStatus(bill)),
+        0,
+      ),
       unpaid: unpaid.reduce((sum, bill) => sum + bill.amount, 0),
     }
   }, [budgetBills, billPaidOverrides, isArchivedMonth])
@@ -1181,19 +1323,22 @@ export function LogbookWorkspace() {
   )
 
   const paidBudgetBills = orderedBudgetBills.filter((bill) => budgetBillStatus(bill) === "paid")
-  const paidBillsTotal = paidBudgetBills.reduce((sum, bill) => sum + bill.amount, 0)
+  const paidBillsTotal = paidBudgetBills.reduce(
+    (sum, bill) => sum + billRowAmount(bill, "paid"),
+    0,
+  )
   const visibleBudgetBills = (() => {
     const rows: Array<
       { kind: "paid-total" } | { kind: "bill"; bill: (typeof orderedBudgetBills)[number] }
     > = []
     let foldedPaid = false
     for (const bill of orderedBudgetBills) {
-      if (paidBillsCollapsed && budgetBillStatus(bill) === "paid") {
+      if (budgetBillStatus(bill) === "paid") {
         if (!foldedPaid) {
           rows.push({ kind: "paid-total" })
           foldedPaid = true
         }
-        continue
+        if (paidBillsCollapsed) continue
       }
       rows.push({ kind: "bill", bill })
     }
@@ -1330,6 +1475,38 @@ export function LogbookWorkspace() {
   const minimumsClear = tier1Short.length === 0 || shortfallAck
   const readyToLock = categorizationClear && billsReviewed && minimumsClear
 
+  const saveCreditClearing = (draft: CreditClearingDraft, intent: CreditClearingSaveIntent = "plan") => {
+    if (!clearingStatement) return
+    const payment = clearingPayment(draft)
+    const remaining = Math.round(Math.max(0, clearingStatement.availableReserve - draft.reserveUsed) * 100) / 100
+    const remainingToStash = draft.remainingChoice === "stash" ? remaining : 0
+    const previous = savedClearings[clearingStatement.id]
+    const previousDelta = previous ? previous.remainingToStash - previous.fromStash : 0
+    const markedPending =
+      intent === "pending" ? true : intent === "due" ? false : previous?.markedPending ?? false
+    adjustStash(remainingToStash - draft.fromStash - previousDelta)
+    setSavedClearings((current) => ({
+      ...current,
+      [clearingStatement.id]: {
+        reserveUsed: draft.reserveUsed,
+        fromMonthFunds: draft.fromMonthFunds,
+        fromStash: draft.fromStash,
+        remainingToStash,
+        payment,
+        markedPending,
+      },
+    }))
+  }
+
+  const clearingRow = clearingStatement
+    ? creditPaymentRows.find((cycle) => cycle.id === clearingStatement.id)
+    : undefined
+  const clearingStatus: CreditPaymentPlanStatus = clearingRow?.markedPending
+    ? "pending"
+    : clearingRow?.paid
+      ? "paid"
+      : "planned"
+
   const cardModals = useLogbookCardModals({
     selectedMonth,
     activityRows: recentRows,
@@ -1348,8 +1525,12 @@ export function LogbookWorkspace() {
             id="logbook-heading"
             className="flex shrink-0 items-center gap-2.5 font-sans text-2xl font-semibold leading-[1.15] tracking-[-0.02em] text-slate-600"
           >
-            <ShipWheel className="h-7 w-7 shrink-0 stroke-[1.5] text-[#0087D2]" aria-hidden />
-            <span className="min-w-0 truncate">Captain&apos;s Chair</span>
+            {mode === "now" ? (
+              <Clock className="h-7 w-7 shrink-0 stroke-[1.5] text-[#0087D2]" aria-hidden />
+            ) : (
+              <ShipWheel className="h-7 w-7 shrink-0 stroke-[1.5] text-[#0087D2]" aria-hidden />
+            )}
+            <span className="min-w-0 truncate">{mode === "now" ? "Now" : "Captain's Chair"}</span>
           </h1>
           <div className="flex min-w-0 flex-1 items-end">
             <AnnualMonthGauge
@@ -1361,7 +1542,15 @@ export function LogbookWorkspace() {
           </div>
         </div>
 
-        {!allYearSelected ? (
+        {!allYearSelected && mode === "now" ? (
+          <div className="mt-3 border-b border-[#0087D2]">
+            <span className="inline-block pb-1.5 font-sans text-lg font-bold italic tracking-tight text-slate-600">
+              {monthName}
+            </span>
+          </div>
+        ) : null}
+
+        {!allYearSelected && mode === "chair" ? (
           <div className="mt-3 flex items-end border-b border-[#0087D2]">
             <span className="mr-5 pb-1.5 font-sans text-lg font-bold italic tracking-tight text-slate-600">
               {monthName}
@@ -1379,7 +1568,10 @@ export function LogbookWorkspace() {
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    onClick={() => setActiveTab(tab.id)}
+                    onClick={() => {
+                      if (tab.id === "activity") setActivityFocus("all")
+                      setActiveTab(tab.id)
+                    }}
                     className={cn(
                       "cursor-pointer px-3 py-1.5 font-sans text-sm font-medium",
                       isActive
@@ -1430,7 +1622,10 @@ export function LogbookWorkspace() {
               onSelectBill={cardModals.openBill}
               onSelectLivingLine={cardModals.openLiving}
               onOpenCashoutInfo={cardModals.openCashoutInfo}
-              onOpenBudget={() => setActiveTab("plan")}
+              onOpenBudget={() => {
+                if (mode === "now") router.push("/captains-chair")
+                else setActiveTab("plan")
+              }}
             />
             <div className="flex min-w-0 flex-col gap-4">
               <TimelineCreditPaymentsCard
@@ -1440,7 +1635,10 @@ export function LogbookWorkspace() {
               <TimelineRecentActivityCard
                 selectedMonth={selectedMonth}
                 rows={activeRecentRows}
-                onOpenFullMonth={() => setActiveTab("activity")}
+                onOpenFullMonth={() => {
+                  if (mode === "now") router.push("/activity")
+                  else setActiveTab("activity")
+                }}
                 onSelectRow={cardModals.openActivity}
               />
             </div>
@@ -1448,7 +1646,22 @@ export function LogbookWorkspace() {
         ) : null}
 
         {!allYearSelected && activeTab === "plan" ? (
-          <div className="grid grid-cols-2 items-start gap-4">
+          <div className="flex flex-col gap-3">
+            {unassignedCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setActivityFocus("unassigned")
+                  setActiveTab("activity")
+                }}
+                className="w-fit cursor-pointer self-start rounded-[2px] border border-[#0087D2]/35 bg-[#0087D2]/10 px-2.5 py-1 text-left font-sans text-[13px] font-medium tabular-nums text-[#0087D2] transition-colors hover:border-[#0087D2]/50 hover:bg-[#0087D2]/15"
+              >
+                {unassignedCount === 1
+                  ? "1 transaction needs a category →"
+                  : `${unassignedCount} transactions need a category →`}
+              </button>
+            ) : null}
+            <div className="grid grid-cols-2 items-start gap-4">
             <div className="min-w-0">
               <article
                 className={cn("overflow-hidden font-sans", budgetCardShell)}
@@ -1525,7 +1738,7 @@ export function LogbookWorkspace() {
                           ) : (
                             <CreditCard className="h-4 w-4 shrink-0 stroke-[1.5] text-slate-500" aria-hidden />
                           )}
-                          Additional Needed for Credit Card Payments
+                          Credit Card Payments from {monthName} Funds
                         </span>
                         <span className={cn("shrink-0 text-sm font-medium tabular-nums text-slate-700", amountInter.className)}>
                           {fmtSignedDollars(-additionalFundsNeededForCards)}
@@ -1727,22 +1940,55 @@ export function LogbookWorkspace() {
                   <div
                     className={cn(
                       creditPayCols,
-                      "py-1.5 text-[10px] font-medium leading-tight text-slate-400",
+                      "-mx-2 px-2 py-1.5 text-[10px] font-medium leading-tight text-slate-400",
                     )}
                   >
                     <span className="min-w-0">
                       <span className="sr-only">Card</span>
                     </span>
-                    <span className="text-right">Payment</span>
-                    <span className="text-right">From Reserve</span>
-                    <span className="text-right">Additional Needed</span>
+                    <span className="whitespace-nowrap text-center">From Reserve</span>
+                    <span aria-hidden />
+                    <span className="whitespace-nowrap text-center">From {selectedMonth} funds</span>
+                    <span aria-hidden />
+                    <span className="whitespace-nowrap text-center">Payment</span>
                   </div>
-                  <ul className="divide-y divide-stone-100">
+                  <ul>
                     {creditPaymentRows.map((cycle) => (
-                      <li key={cycle.id} className={cn(creditPayCols, "py-2")}>
+                      <li key={cycle.id} className="border-b border-stone-100 last:border-b-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setClearingStatement({
+                              id: cycle.id,
+                              cardLabel: cycle.cardLabel,
+                              lastFour: cycle.lastFour,
+                              cycleLabel: cycle.cycleLabel,
+                              dueDateLabel: cycle.dueDateLabel,
+                              monthName,
+                              lastCycleTotalSpend: cycle.newSpending,
+                              minDueFromIssuer: cycle.minimumDue,
+                              availableReserve: cycle.reservedPaymentFunds,
+                            })
+                          }
+                          aria-label={`${cycle.cardLabel} ${cycle.lastFour} statement`}
+                          className={cn(
+                            creditPayCols,
+                            budgetRowHover,
+                            "cursor-pointer py-2 text-left",
+                          )}
+                        >
                         <span className="flex min-w-0 items-center gap-3.5">
-                          {cycle.dueDateLabel ? (
-                            <span className="flex w-10 shrink-0 flex-col items-center">
+                          {cycle.markedPending ? (
+                            <span className="flex w-14 shrink-0 items-center justify-center font-mono text-[10px] font-semibold uppercase leading-none tracking-wide text-orange-700/90">
+                              Pending
+                            </span>
+                          ) : cycle.paid ? (
+                            <span className="flex w-14 shrink-0 flex-col items-center justify-center gap-0.5 font-mono text-[10px] font-semibold uppercase leading-none text-emerald-700">
+                              <ReceivedCheckIcon className="h-3.5 w-3.5 text-emerald-600" />
+                              Paid
+                            </span>
+                          ) : cycle.dueDateLabel ? (
+                            <span className="flex w-14 shrink-0 flex-col items-center">
                               <span className="text-[9px] font-semibold uppercase leading-none tracking-wide text-slate-400">
                                 Due
                               </span>
@@ -1774,28 +2020,41 @@ export function LogbookWorkspace() {
                         </span>
                         <span
                           className={cn(
-                            "text-right text-[11px] font-medium tabular-nums text-slate-700",
-                            amountInter.className,
-                          )}
-                        >
-                          {fmtDollars(cycle.payment)}
-                        </span>
-                        <span
-                          className={cn(
-                            "text-right text-[11px] font-medium tabular-nums text-slate-500",
+                            "text-center text-[11px] font-medium tabular-nums text-slate-500",
                             amountInter.className,
                           )}
                         >
                           {fmtDollars(cycle.fromReserve)}
                         </span>
                         <span
+                          className="flex items-center justify-center text-[11px] leading-none text-slate-400"
+                          aria-hidden
+                        >
+                          +
+                        </span>
+                        <span
                           className={cn(
-                            "text-right text-[11px] font-medium tabular-nums text-slate-700",
+                            "text-center text-[11px] font-medium tabular-nums text-slate-700",
                             amountInter.className,
                           )}
                         >
                           {fmtDollars(cycle.additionalNeeded)}
                         </span>
+                        <span
+                          className="flex items-center justify-center text-[11px] leading-none text-slate-400"
+                          aria-hidden
+                        >
+                          =
+                        </span>
+                        <span
+                          className={cn(
+                            "text-center text-[11px] font-medium tabular-nums text-slate-700",
+                            amountInter.className,
+                          )}
+                        >
+                          {fmtDollars(cycle.payment)}
+                        </span>
+                        </button>
                       </li>
                     ))}
                   </ul>
@@ -1803,22 +2062,81 @@ export function LogbookWorkspace() {
                 <div
                   className={cn(
                     creditPayCols,
-                    "border-t border-sky-200 bg-sky-100/80 px-3 py-2 text-[13px] font-semibold text-slate-800",
+                    "border-t border-sky-200 bg-sky-100/80 py-2 pl-3 pr-7 text-[13px] font-semibold text-slate-800",
                   )}
                 >
                   <span className="col-span-3 flex min-w-0 justify-center px-2 text-center leading-snug">
-                    Additional Funds Needed for Credit Card Payments
+                    Card Payments from {monthName} funds
                   </span>
                   <span
                     className={cn(
-                      "text-right text-[11px] font-semibold tabular-nums text-slate-800",
+                      "text-center text-[11px] font-semibold tabular-nums text-slate-800",
                       amountInter.className,
                     )}
                   >
                     {fmtDollars(additionalFundsNeededForCards)}
                   </span>
+                  <span aria-hidden />
+                  <span aria-hidden />
                 </div>
               </article>
+
+              <section className="mt-4 font-sans" aria-label="Planned Spending">
+                  <div className="flex items-center justify-end gap-2 px-3">
+                    {monthStashSpending.length > 0 ? (
+                      <div className="flex min-w-0 flex-1 items-center gap-1">
+                        <p className="truncate font-mono text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                          Planned spending
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setPlannedSpendingInfoOpen(true)}
+                          aria-label="About planned spending"
+                          className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-slate-400 hover:text-[#0087D2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0087D2]"
+                        >
+                          <Info className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden />
+                        </button>
+                      </div>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() => openStashSpending()}
+                      className="inline-flex shrink-0 cursor-pointer items-center font-sans text-[11px] font-semibold text-[#0087D2] underline-offset-2 hover:underline"
+                    >
+                      + Planned Spending
+                    </button>
+                  </div>
+                  {monthStashSpending.length > 0 ? (
+                  <ul className="mt-2.5">
+                    {monthStashSpending.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => openStashSpending(item.id)}
+                          className="flex w-full cursor-pointer items-center gap-2 rounded-[2px] px-3 py-1.5 text-left hover:bg-stone-200/70"
+                        >
+                          <span className={cn("w-[3.75rem] shrink-0 text-[11px] tabular-nums text-slate-500", amountInter.className)}>
+                            {selectedMonth} {item.day}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate text-[13px] text-slate-800">{item.name}</span>
+                          {item.applyTo === "direct-stash" ? (
+                            <span className="shrink-0 rounded-[2px] border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide text-indigo-800">
+                              Stash
+                            </span>
+                          ) : (
+                            <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-slate-500">
+                              Timeline
+                            </span>
+                          )}
+                          <span className={cn("w-16 shrink-0 text-right text-[11px] font-medium tabular-nums text-slate-700", amountInter.className)}>
+                            {fmtDollars(item.amount)}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  ) : null}
+                </section>
             </div>
 
             <article
@@ -1834,32 +2152,19 @@ export function LogbookWorkspace() {
                   <FileText className="h-4 w-4 shrink-0 stroke-[1.75] text-[#0087D2]" aria-hidden />
                   Bills
                 </h3>
-                {paidBudgetBills.length > 0 ? (
-                  <label className="pointer-events-auto absolute left-1/2 top-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center gap-1.5 whitespace-nowrap font-sans text-[11px] font-medium text-slate-500">
-                    <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[2px] border border-slate-300 bg-transparent">
-                      {!paidBillsCollapsed ? (
-                        <Check
-                          className="h-2.5 w-2.5 stroke-[1.5] text-slate-500"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden
-                        />
-                      ) : null}
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={!paidBillsCollapsed}
-                      onChange={(event) => setPaidBillsCollapsed(!event.target.checked)}
-                      className="sr-only"
-                    />
-                    Show paid bills
-                  </label>
-                ) : null}
-                <span className="relative z-10 inline-flex shrink-0 items-baseline gap-1 font-sans text-xs font-medium text-slate-500">
+                <span className="relative z-10 inline-flex shrink-0 items-center gap-1 font-sans text-xs font-medium text-slate-500">
                   Total{" "}
                   <span className={cn("text-[11px] font-medium tabular-nums text-slate-700", amountInter.className)}>
                     {fmtDollars(planBillTotals.total)}
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setBillsTotalInfoOpen(true)}
+                    aria-label="How Total Bills is calculated"
+                    className="inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-[2px] text-slate-400 hover:text-[#0087D2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0087D2]"
+                  >
+                    <Info className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden />
+                  </button>
                 </span>
                 <button
                   type="button"
@@ -1879,34 +2184,57 @@ export function LogbookWorkspace() {
                       >
                         <button
                           type="button"
-                          onClick={() => setPaidBillsCollapsed(false)}
-                          aria-expanded={false}
-                          aria-label="Show paid bills"
-                          className="flex w-full cursor-pointer items-center gap-2 py-2 text-left"
+                          onClick={() => setPaidBillsCollapsed((collapsed) => !collapsed)}
+                          aria-expanded={!paidBillsCollapsed}
+                          aria-label={
+                            paidBillsCollapsed
+                              ? `${paidBudgetBills.length} Paid Bills`
+                              : `Hide all ${paidBudgetBills.length} Paid Bills`
+                          }
+                          className="flex w-full cursor-pointer items-center gap-2 -mx-2 px-2 py-2 text-left"
                         >
-                          <span className="w-6 shrink-0" aria-hidden />
-                          <span
-                            className="flex min-w-0 flex-1 items-center justify-center gap-1 truncate font-sans text-sm text-slate-600"
-                            style={{ fontStyle: "italic" }}
-                          >
-                            {paidBudgetBills.length} Paid Bills
-                            <ChevronRight className="h-3 w-3 shrink-0 stroke-[2] text-[#0087D2]" aria-hidden />
-                          </span>
                           <span
                             className={cn(
-                              "shrink-0 text-[11px] font-medium tabular-nums text-slate-700",
-                              amountInter.className,
+                              billDateCol,
+                              "font-sans text-[11px] font-medium uppercase tracking-wide text-slate-500",
                             )}
                           >
-                            {fmtDollars(paidBillsTotal)}
+                            Due
                           </span>
-                          <BillStatusGutter status="paid" />
+                          <span
+                            className="flex min-w-0 flex-1 items-center justify-center gap-1 truncate font-sans text-sm tabular-nums text-slate-600"
+                            style={{ fontStyle: "italic" }}
+                          >
+                            {paidBillsCollapsed
+                              ? `${paidBudgetBills.length} Paid Bills`
+                              : `Hide all ${paidBudgetBills.length} Paid Bills`}
+                            {paidBillsCollapsed ? (
+                              <ChevronRight className="h-3 w-3 shrink-0 stroke-[2] text-[#0087D2]" aria-hidden />
+                            ) : (
+                              <ChevronUp className="h-3 w-3 shrink-0 stroke-[2] text-[#0087D2]" aria-hidden />
+                            )}
+                          </span>
+                          {paidBillsCollapsed ? (
+                            <>
+                              <span
+                                className={cn(
+                                  "shrink-0 text-[11px] font-medium tabular-nums text-slate-700",
+                                  amountInter.className,
+                                )}
+                              >
+                                {fmtDollars(paidBillsTotal)}
+                              </span>
+                              <BillStatusGutter status="paid" />
+                            </>
+                          ) : null}
                         </button>
                       </li>
                     )
                   }
                   const { bill } = row
                   const status = budgetBillStatus(bill)
+                  const variance = billVarianceNote(bill, status)
+                  const settled = status === "paid"
                   return (
                     <li key={bill.id} className="border-b border-stone-100">
                       <button
@@ -1919,22 +2247,39 @@ export function LogbookWorkspace() {
                       >
                         <span
                           className={cn(
-                            "w-6 shrink-0 text-[11px] font-normal tabular-nums text-slate-500",
+                            billDateCol,
+                            "whitespace-nowrap text-[11px] font-normal tabular-nums",
+                            settled ? "text-slate-400" : "text-slate-500",
                             amountInter.className,
                           )}
                         >
-                          {bill.dueDay}
-                        </span>
-                        <span className="min-w-0 flex-1 truncate font-sans text-sm text-slate-800">
-                          {bill.listName}
+                          {selectedMonth} {bill.dueDay}
                         </span>
                         <span
                           className={cn(
-                            "shrink-0 text-[11px] font-medium tabular-nums text-slate-700",
+                            "min-w-0 truncate font-sans text-[13px]",
+                            settled ? "text-slate-500" : "text-slate-800",
+                            variance ? "shrink" : "flex-1",
+                          )}
+                        >
+                          {bill.listName}
+                        </span>
+                        {variance ? (
+                          <span className="flex min-w-0 flex-1 justify-center px-2">
+                            <span className="whitespace-nowrap font-sans text-[11px] text-slate-400">
+                              <span className={cn("tabular-nums", amountInter.className)}>{variance.dollars}</span>
+                              {variance.words}
+                            </span>
+                          </span>
+                        ) : null}
+                        <span
+                          className={cn(
+                            "shrink-0 text-[11px] font-medium tabular-nums",
+                            settled ? "text-slate-400" : "text-slate-700",
                             amountInter.className,
                           )}
                         >
-                          {fmtDollars(bill.amount)}
+                          {fmtDollars(billRowAmount(bill, status))}
                         </span>
                         <BillStatusGutter status={status} />
                       </button>
@@ -1943,6 +2288,7 @@ export function LogbookWorkspace() {
                 })}
               </ul>
             </article>
+            </div>
           </div>
         ) : null}
 
@@ -1950,7 +2296,17 @@ export function LogbookWorkspace() {
           <article className="overflow-hidden rounded-[2px] border border-slate-200 bg-white" aria-label={`${monthName} activity`}>
             <div className="flex items-baseline justify-between border-b border-slate-100 px-5 py-3">
               <h3 className="text-sm font-bold text-slate-900">{monthName} Activity</h3>
-              <span className="text-xs italic text-slate-400">{activityRows.length} transactions</span>
+              {activityFocus === "unassigned" ? (
+                <button
+                  type="button"
+                  onClick={() => setActivityFocus("all")}
+                  className="cursor-pointer text-xs italic text-slate-500 underline-offset-2 hover:text-[#0087D2] hover:underline"
+                >
+                  Unassigned · {visibleActivityRows.length} · Show all
+                </button>
+              ) : (
+                <span className="text-xs italic text-slate-400">{activityRows.length} transactions</span>
+              )}
             </div>
             <table className="w-full text-sm">
               <thead>
@@ -1963,7 +2319,7 @@ export function LogbookWorkspace() {
                 </tr>
               </thead>
               <tbody>
-                {activityRows.map((txn) => {
+                {visibleActivityRows.map((txn) => {
                   const categoryId = displayCategory(txn)
                   const unassigned = categoryId == null
                   return (
@@ -2098,6 +2454,25 @@ export function LogbookWorkspace() {
                 right={fmtDollars(additionalFundsNeededForCards)}
                 rightClassName="text-sm text-slate-800"
               />
+              {monthStashSpending.length > 0 ? (
+                <>
+                  <div className="mb-1 mt-4 border-b border-slate-200 pb-2">
+                    <h4 className="text-sm font-semibold text-slate-900">Stash</h4>
+                    <p className="text-[11px] italic text-slate-400">
+                      Planned spending. Outside Bills, Living Expenses, and this month&apos;s cashout.
+                    </p>
+                  </div>
+                  {monthStashSpending.map((item) => (
+                    <Leader
+                      key={item.id}
+                      left={item.name}
+                      meta={`${monthAbbrev} ${item.day} · ${item.applyTo === "direct-stash" ? "Stash" : "Timeline"}`}
+                      right={fmtDollars(item.amount)}
+                      rightClassName="text-sm text-slate-700"
+                    />
+                  ))}
+                </>
+              ) : null}
               <Leader
                 left="Expected Cashout"
                 meta="if every planned dollar is spent"
@@ -2106,7 +2481,7 @@ export function LogbookWorkspace() {
               />
               <Leader
                 left="STASH projection"
-                meta={`today ${fmtDollars(STASH_BALANCE)} + cashout ${fmtSignedDollars(projectedCashout)}`}
+                meta={`today ${fmtDollars(stashBalance)} + cashout ${fmtSignedDollars(projectedCashout)}`}
                 right={fmtSignedDollars(stashAfter)}
                 rightClassName="text-sm font-bold text-slate-900"
               />
@@ -2282,6 +2657,27 @@ export function LogbookWorkspace() {
         open={creditPaymentDetailsOpen}
         onOpenChange={setCreditPaymentDetailsOpen}
         monthName={monthName}
+      />
+
+      <CreditPaymentClearingModal
+        statement={clearingStatement}
+        open={clearingStatement !== null}
+        saved={
+          clearingStatement && savedClearings[clearingStatement.id]
+            ? {
+                reserveUsed: savedClearings[clearingStatement.id].reserveUsed,
+                fromMonthFunds: savedClearings[clearingStatement.id].fromMonthFunds,
+                fromStash: savedClearings[clearingStatement.id].fromStash,
+                remainingChoice:
+                  savedClearings[clearingStatement.id].remainingToStash > 0 ? "stash" : "leave",
+              }
+            : null
+        }
+        status={clearingStatus}
+        onOpenChange={(open) => {
+          if (!open) setClearingStatement(null)
+        }}
+        onSave={saveCreditClearing}
       />
 
       <Dialog open={!!editingLiving} onOpenChange={(open) => !open && closeLivingEdit()}>
@@ -2679,6 +3075,179 @@ export function LogbookWorkspace() {
               </DialogFooter>
             </>
           ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={billsTotalInfoOpen} onOpenChange={setBillsTotalInfoOpen}>
+        <DialogContent
+          className="gap-0 rounded-[2px] border border-slate-300 bg-white p-0 shadow-none sm:max-w-md"
+          showCloseButton
+        >
+          <DialogHeader className="border-b border-slate-200 px-4 py-3 text-center sm:text-center">
+            <DialogTitle className="font-sans text-[15px] font-bold tracking-tight text-slate-700">
+              How Total Bills Is Calculated
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col items-center gap-1 px-4 py-4 text-center font-sans text-[13px] leading-snug text-slate-600">
+            <p>Total Bills is the sum of</p>
+            <p>
+              <span className="font-semibold text-slate-700">paid bills</span> (using actual paid amounts)
+            </p>
+            <p>plus</p>
+            <p>
+              <span className="font-semibold text-slate-700">unpaid bills</span> (using budgeted amounts).
+            </p>
+          </div>
+          <div className="flex justify-end border-t border-slate-200 px-4 py-3">
+            <button
+              type="button"
+              onClick={() => setBillsTotalInfoOpen(false)}
+              className="cursor-pointer rounded-[2px] border border-slate-300 px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
+            >
+              Close
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={plannedSpendingInfoOpen} onOpenChange={setPlannedSpendingInfoOpen}>
+        <DialogContent
+          className="gap-0 rounded-[2px] border border-slate-300 bg-white p-0 shadow-none sm:max-w-md"
+          showCloseButton
+        >
+          <DialogHeader className="border-b border-slate-200 px-4 py-3 text-center sm:text-center">
+            <DialogTitle className="font-sans text-[15px] font-bold tracking-tight text-slate-700">
+              Planned Spending
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col items-center gap-1 px-4 py-4 text-center font-sans text-[13px] leading-snug text-slate-600">
+            <p>These items come directly from</p>
+            <p>
+              <span className="font-semibold text-slate-700">Stash</span> or other{" "}
+              <span className="font-semibold text-slate-700">Savings</span> accounts.
+            </p>
+            <p className="mt-2">They are not used in</p>
+            <p>the monthly plan calculations.</p>
+          </div>
+          <div className="flex justify-end border-t border-slate-200 px-4 py-3">
+            <button
+              type="button"
+              onClick={() => setPlannedSpendingInfoOpen(false)}
+              className="cursor-pointer rounded-[2px] border border-slate-300 px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
+            >
+              Close
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={purchaseOpen} onOpenChange={setPurchaseOpen}>
+        <DialogContent
+          className="gap-3 rounded-[2px] border border-slate-300 bg-white p-4 shadow-none sm:max-w-md"
+          showCloseButton
+        >
+          <DialogHeader className="gap-1">
+            <DialogTitle className="font-sans text-[15px] font-bold tracking-tight text-slate-700">
+              {purchaseEditId ? "Edit Spending" : "Planned Spending"}
+            </DialogTitle>
+          </DialogHeader>
+          <div className="flex flex-col gap-3 font-sans">
+            <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
+              Name
+              <input
+                value={purchaseName}
+                onChange={(event) => setPurchaseName(event.target.value)}
+                className="h-9 rounded-[2px] border border-slate-300 bg-white px-3 text-[14px] font-medium text-slate-800 outline-none focus:border-[#0087D2]"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
+              Amount
+              <input
+                value={purchaseAmount}
+                onChange={(event) => setPurchaseAmount(event.target.value.replace(/[^\d]/g, ""))}
+                inputMode="numeric"
+                className={cn(
+                  "h-9 rounded-[2px] border border-slate-300 bg-white px-3 text-[15px] font-semibold tabular-nums text-slate-800 outline-none focus:border-[#0087D2]",
+                  amountInter.className,
+                )}
+              />
+            </label>
+            <div className="grid grid-cols-2 gap-3">
+              <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
+                Month
+                <select
+                  value={purchaseMonth}
+                  onChange={(event) => setPurchaseMonth(event.target.value as MonthLabel)}
+                  className="h-9 rounded-[2px] border border-slate-300 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#0087D2]"
+                >
+                  {MONTH_LABELS.map((label, monthIndex) => {
+                    const closed = getMonthStripFlags(monthIndex, { budgetYear: DEFAULT_BUDGET_YEAR }).isArchived
+                    const editingOriginal =
+                      purchaseEditId != null &&
+                      stashSpending.find((item) => item.id === purchaseEditId)?.monthIndex === monthIndex
+                    return (
+                      <option key={label} value={label} disabled={closed && !editingOriginal}>
+                        {monthLongNameFromLabel(label)}
+                      </option>
+                    )
+                  })}
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
+                Day
+                <input
+                  value={purchaseDay}
+                  onChange={(event) => setPurchaseDay(event.target.value.replace(/[^\d]/g, "").slice(0, 2))}
+                  inputMode="numeric"
+                  className={cn(
+                    "h-9 rounded-[2px] border border-slate-300 bg-white px-3 text-[13px] tabular-nums text-slate-800 outline-none focus:border-[#0087D2]",
+                    amountInter.className,
+                  )}
+                />
+              </label>
+            </div>
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] font-medium text-slate-500">Apply to</span>
+              <div className="inline-flex w-fit rounded-[2px] border border-slate-300 bg-white p-0.5">
+                {(
+                  [
+                    ["direct-stash", "Direct Stash"],
+                    ["timeline-bill", "Timeline Bill"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setPurchaseApplyTo(value)}
+                    className={cn(
+                      "cursor-pointer rounded-[2px] px-2.5 py-1.5 text-[12px] font-medium",
+                      purchaseApplyTo === value
+                        ? "bg-[#0087D2] font-semibold text-white"
+                        : "text-slate-500 hover:text-slate-700",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          <DialogFooter className="gap-2 sm:justify-end">
+            <button
+              type="button"
+              onClick={() => setPurchaseOpen(false)}
+              className="cursor-pointer rounded-[2px] border border-slate-300 px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={saveStashSpending}
+              className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 font-sans text-xs font-semibold text-white hover:bg-[#006BB3]"
+            >
+              Save
+            </button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

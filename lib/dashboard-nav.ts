@@ -9,6 +9,7 @@ import {
   List as ListIcon,
   Map,
   Settings,
+  Clock,
   Trash2,
   User,
 } from "lucide-react"
@@ -38,6 +39,7 @@ export const dashboardReferNav = {
 export const dashboardBetaFooterNav = [
   { name: "Old", href: "/old", icon: Trash2 },
   { name: "Timeline", href: "/", icon: CalendarRange },
+  { name: "Now", href: "/now", icon: Clock },
 ] as const
 
 type RouteEntry = { href: string; title: string; icon: LucideIcon }
@@ -46,6 +48,7 @@ const ROUTE_INDEX: RouteEntry[] = [
   { href: "/", title: "Timeline", icon: CalendarRange },
   { href: "/captains-chair", title: "Captain's Chair", icon: ShipWheel },
   { href: "/old", title: "Old", icon: Trash2 },
+  { href: "/now", title: "Now", icon: Clock },
   { href: "/bills-and-income", title: "Bills & Income", icon: Map },
   { href: "/activity", title: "Activity", icon: ListIcon },
   { href: "/accounts", title: "Accounts", icon: Landmark },
