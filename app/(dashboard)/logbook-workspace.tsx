@@ -1,9 +1,8 @@
 "use client"
 
-import { useMemo, useState, type ReactNode } from "react"
-import Link from "next/link"
+import { useMemo, useRef, useState, type ReactNode } from "react"
 import { useRouter } from "next/navigation"
-import { ArrowDown, ArrowRight, ChartColumn, ChevronRight, ChevronUp, ChevronsRight, ClipboardList, Clock, CreditCard, FileText, Info, Lock, RefreshCw, ShipWheel, Sparkles, Star, X } from "lucide-react"
+import { ArrowDown, ArrowRight, ChartColumn, ChevronRight, ChevronUp, ChevronsRight, CircleAlert, ClipboardList, Clock, CreditCard, FileText, Info, Lock, Pencil, RefreshCw, ShipWheel, Sparkles, Star, X } from "lucide-react"
 import { ReceivedCheckIcon } from "@/components/received-check-icon"
 import { TimelineIncomeTankCard } from "@/components/timeline-income-tank-card"
 import {
@@ -12,16 +11,6 @@ import {
   TimelineSnapshotCard,
 } from "@/components/timeline-snapshot-cards"
 import { useLogbookCardModals, type LogbookActivitySave } from "@/components/logbook-timeline-modals"
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog"
 import {
   Dialog,
   DialogContent,
@@ -52,7 +41,9 @@ import { amountInter, myJourneyNav } from "@/lib/fonts"
 import { usePlannedStashSpending, type PlannedStashSpendingApplyTo } from "@/lib/planned-stash-spending"
 import {
   CreditPaymentClearingModal,
+  cardPayKey,
   clearingPayment,
+  initialCreditFundingToMinDue,
   type CreditClearingDraft,
   type CreditClearingSaveIntent,
   type CreditClearingStatement,
@@ -64,6 +55,9 @@ import { cn } from "@/lib/utils"
 type LogbookTab = "snapshot" | "plan" | "activity" | "cashout" | "income-tank"
 type BillStatus = "paid" | "autodraft" | "pay" | "pending"
 
+/** Demo settlement state for closed statements on the CC Payments card. */
+type CreditDemoStatus = "due" | "pending" | "paid" | "settled"
+
 type CreditCycle = {
   id: string
   tier: 1 | 2
@@ -74,6 +68,8 @@ type CreditCycle = {
   reservedPaymentFunds: number
   dueDateLabel?: string
   minimumDue: number
+  /** Sample-only override so paid / settled rows are visible without Activity matches. */
+  demoStatus?: CreditDemoStatus
 }
 
 type LogTxn = {
@@ -95,6 +91,8 @@ type SavedCreditClearing = {
   payment: number
   /** User reminder that they sent the payment. Settlement waits for a real Activity match. */
   markedPending: boolean
+  /** Ledger finalized after plan matched the Activity payment. */
+  settled?: boolean
 }
 
 type IncomeLine = {
@@ -172,6 +170,30 @@ const BASE_CREDIT_CYCLES: CreditCycle[] = [
     reservedPaymentFunds: 60,
     dueDateLabel: "Dec 21",
     minimumDue: 75,
+  },
+  {
+    id: "citi-cycle-dec-paid",
+    tier: 1,
+    cardLabel: "Citi",
+    lastFour: "4410",
+    cycleLabel: "Oct 8 - Nov 7",
+    newSpending: 310,
+    reservedPaymentFunds: 310,
+    dueDateLabel: "Dec 5",
+    minimumDue: 35,
+    demoStatus: "paid",
+  },
+  {
+    id: "chase-cycle-dec-settled",
+    tier: 1,
+    cardLabel: "Chase",
+    lastFour: "8822",
+    cycleLabel: "Oct 3 - Nov 2",
+    newSpending: 155,
+    reservedPaymentFunds: 155,
+    dueDateLabel: "Dec 8",
+    minimumDue: 25,
+    demoStatus: "settled",
   },
   {
     id: "visa-open",
@@ -321,16 +343,24 @@ function fmtSignedDollars(n: number) {
   return `${sign}${fmtDollars(n)}`
 }
 
-/** Category, Total Funded, Spent, Remaining. Shared so the header, rows, and total line up. */
+/** Category, Budget, Spent, Available. Shared so the header, rows, and total line up. */
 const livingExpenseCols =
   "grid w-full grid-cols-[minmax(0,1fr)_5.75rem_4rem_5.25rem] items-center gap-x-1.5"
 
-/** Card, From Reserve, +, From {month} funds, =, Payment. */
+/**
+ * Card · Payment · funding pills.
+ * Both side columns share leftover width so Payment stays aligned; funding
+ * uses minmax(0,1fr) + wrap so pills cannot overflow the card edge.
+ */
 const creditPayCols =
-  "grid w-full grid-cols-[minmax(0,1fr)_4.5rem_1rem_5.25rem_1rem_3.25rem] items-center gap-x-0.5"
+  "grid w-full min-w-0 grid-cols-[minmax(0,1fr)_4.75rem_minmax(0,1fr)] items-center gap-x-3"
 
-/** Label plus a right-hand amount. The amount column matches the edit box so the three figures line up. */
-const livingEditCols = "grid grid-cols-[minmax(0,1fr)_4.75rem] items-center gap-x-3"
+const creditFundingPillClass =
+  "inline-flex items-center rounded-[2px] border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium leading-none tabular-nums text-slate-500"
+
+/** Label, amount, and pencil/Save column — matches CC payment funding rows. */
+/** CC-style money row: label | amount | pencil. */
+const livingEditCols = "grid grid-cols-[minmax(0,1fr)_5.75rem_2.25rem] items-center gap-x-1.5"
 
 /** Same shell as the Now tab cards: slate border and a light drop shadow. */
 const budgetCardShell = "rounded-sm border border-slate-300/70 bg-white shadow-sm"
@@ -349,6 +379,8 @@ function creditNetworkPillClass(cardLabel: string) {
   if (key.includes("master")) return "border-rose-300/70 bg-rose-50 text-rose-900"
   if (key.includes("discover")) return "border-orange-300/80 bg-orange-50 text-orange-950"
   if (key.includes("amex") || key.includes("american")) return "border-slate-400/70 bg-slate-100 text-slate-800"
+  if (key.includes("citi")) return "border-blue-300/80 bg-blue-50 text-blue-950"
+  if (key.includes("chase")) return "border-indigo-300/70 bg-indigo-50 text-indigo-950"
   return "border-slate-300/80 bg-stone-50 text-slate-800"
 }
 
@@ -855,33 +887,10 @@ function CreditPaymentDetailsDialog({
               1
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-sm font-bold text-[#0087D2]">Proposed Payment</h4>
-              <div className="mt-1.5 space-y-2 text-sm leading-relaxed text-slate-600">
-                <div className="flex items-start gap-3">
-                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0087D2]/20 text-xs font-bold text-[#0087D2]">
-                    A
-                  </span>
-                  <p className="min-w-0 flex-1 pt-0.5">
-                    Total of all new spending during the statement cycle.
-                  </p>
-                </div>
-                <div className="flex justify-center py-0.5">
-                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-200 text-[12px] font-bold uppercase tracking-wide text-slate-600">
-                    or
-                  </span>
-                </div>
-                <div className="flex items-start gap-3">
-                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0087D2]/20 text-xs font-bold text-[#0087D2]">
-                    B
-                  </span>
-                  <p className="min-w-0 flex-1 pt-0.5">
-                    Minimum due (from the Bank) if it is higher.
-                  </p>
-                </div>
-                <p className="pt-1">
-                  You will be able to adjust the Actual Payment during the payment process.
-                </p>
-              </div>
+              <h4 className="text-sm font-bold text-[#0087D2]">Payment Plan</h4>
+              <p className="mt-1 text-sm leading-relaxed text-slate-600">
+                What you plan to send the issuer. You can adjust it when you open the payment.
+              </p>
             </div>
           </div>
 
@@ -890,7 +899,7 @@ function CreditPaymentDetailsDialog({
               2
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-sm font-bold text-orange-700/90">From Reserve</h4>
+              <h4 className="text-sm font-bold text-orange-700/90">From Your Reserves</h4>
               <p className="mt-1 text-sm leading-relaxed text-slate-600">
                 As you were spending on the card, we were pulling money from your Living Expenses and
                 Bills funds to cover those new purchases and placing it into a reserve. This is YOUR
@@ -904,11 +913,37 @@ function CreditPaymentDetailsDialog({
               3
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-sm font-bold text-emerald-700">Additional Needed</h4>
+              <h4 className="text-sm font-bold text-emerald-700">Extra Payments</h4>
               <p className="mt-1 text-sm leading-relaxed text-slate-600">
-                If the Proposed Payment is more than what was set aside in Reserve, this is where we
-                have to pull some money from this month&apos;s funds to make up the gap.
+                Additional payments from your {monthName} funds or your Stash.
               </p>
+            </div>
+          </div>
+
+          <div className="flex items-start gap-4">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-sm font-bold text-slate-600">
+              4
+            </div>
+            <div className="min-w-0 flex-1">
+              <h4 className="text-sm font-bold text-slate-600">Status</h4>
+              <div className="mt-1.5 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-2 text-sm leading-relaxed text-slate-600">
+                <span className="inline-flex h-6 items-center justify-center rounded-[2px] border border-slate-300 bg-slate-100 px-2 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  Due
+                </span>
+                <p>Statement is closed. Payment is due.</p>
+                <span className="inline-flex h-6 items-center justify-center rounded-[2px] border border-orange-200 bg-orange-50 px-2 text-[10px] font-bold uppercase tracking-wide text-orange-700/90">
+                  Pending
+                </span>
+                <p>You marked it as a reminder that you&apos;ve initiated payment with the CC company.</p>
+                <span className="inline-flex h-6 items-center justify-center rounded-[2px] border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                  Paid
+                </span>
+                <p>A payment transaction has been matched to this statement.</p>
+                <span className="inline-flex h-6 items-center justify-center rounded-[2px] border border-slate-300 bg-slate-100 px-2 text-[10px] font-bold uppercase tracking-wide text-slate-600">
+                  Settled
+                </span>
+                <p>The funding split is locked and applied. This statement is done.</p>
+              </div>
             </div>
           </div>
         </div>
@@ -970,6 +1005,7 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const [creditPaymentDetailsOpen, setCreditPaymentDetailsOpen] = useState(false)
   const [clearingStatement, setClearingStatement] = useState<CreditClearingStatement | null>(null)
   const [savedClearings, setSavedClearings] = useState<Record<string, SavedCreditClearing>>({})
+  const [cardPayUrls, setCardPayUrls] = useState<Record<string, string>>({})
   const [planCardLink, setPlanCardLink] = useState<"bills" | "living" | "credit" | null>(null)
   const [shortfallAck, setShortfallAck] = useState(false)
   const [lockNote, setLockNote] = useState<string | null>(null)
@@ -981,8 +1017,13 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   >({})
   const [livingEditId, setLivingEditId] = useState<string | null>(null)
   const [livingTargetDraft, setLivingTargetDraft] = useState("")
+  const [livingTargetEditText, setLivingTargetEditText] = useState("")
   const [livingNameDraft, setLivingNameDraft] = useState("")
   const [renamingLiving, setRenamingLiving] = useState(false)
+  const livingNameAtRenameStart = useRef("")
+  const skipLivingRenameCancel = useRef(false)
+  const [editingLivingTarget, setEditingLivingTarget] = useState(false)
+  const skipLivingTargetCancel = useRef(false)
   const [livingDeleteOpen, setLivingDeleteOpen] = useState(false)
   const [removedLivingIds, setRemovedLivingIds] = useState<Partial<Record<MonthLabel, string[]>>>({})
   const [livingNameOverrides, setLivingNameOverrides] = useState<Record<string, string>>({})
@@ -998,7 +1039,10 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   >({})
   const [newExpenseOpen, setNewExpenseOpen] = useState(false)
   const [newExpenseName, setNewExpenseName] = useState("")
-  const [newExpenseFunded, setNewExpenseFunded] = useState("")
+  const [newExpenseFunded, setNewExpenseFunded] = useState("0")
+  const [newExpenseFundedEditText, setNewExpenseFundedEditText] = useState("0")
+  const [editingNewExpenseFunded, setEditingNewExpenseFunded] = useState(false)
+  const skipNewExpenseFundedCancel = useRef(false)
   const [billEditId, setBillEditId] = useState<string | null>(null)
   const [billAmountDraft, setBillAmountDraft] = useState("")
   const [billDueDraft, setBillDueDraft] = useState("")
@@ -1215,19 +1259,84 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     .sort((a, b) => creditDueSortKey(a.dueDateLabel!) - creditDueSortKey(b.dueDateLabel!))
   const tier2Open = cycles.filter((cycle) => cycle.tier === 2)
   const tier1Short = tier1Due.filter((cycle) => cycle.reservedPaymentFunds < cycle.minimumDue)
-  const creditPaymentRows = tier1Due.flatMap((cycle) => {
-    const due = cycle.dueDateLabel ? parseCreditDue(cycle.dueDateLabel) : null
-    if (!due || due.monthIndex !== selectedMonthIndex) return []
-    const saved = savedClearings[cycle.id]
-    const fromReserve = saved ? saved.reserveUsed : cycle.reservedPaymentFunds
-    const payment = saved ? saved.payment : Math.max(cycle.newSpending, cycle.minimumDue)
-    const additionalNeeded = saved ? saved.fromMonthFunds : Math.max(0, payment - fromReserve)
-    const markedPending = saved?.markedPending ?? false
-    const paid = !markedPending && creditPaymentIsPaid(due, selectedMonthIndex, selectedMonthFlags)
-    return [{ ...cycle, payment, fromReserve, additionalNeeded, paid, markedPending }]
-  })
+  // Month funds available for CC top-ups before any card draws (Expected Cashout pre-CC).
+  const monthPoolBeforeCards = Math.max(
+    0,
+    SNAPSHOT_STARTING_FUNDS - snapshotBills.total - livingLiability - unassignedSpent,
+  )
+  const creditPaymentRows = (() => {
+    let monthRemaining = monthPoolBeforeCards
+    let stashRemaining = Math.max(0, stashBalance)
+    const rows: Array<
+      (typeof tier1Due)[number] & {
+        payment: number
+        fromReserve: number
+        fromMonthFunds: number
+        fromStash: number
+        additionalNeeded: number
+        paid: boolean
+        markedPending: boolean
+        settled: boolean
+        belowMin: boolean
+      }
+    > = []
+    for (const cycle of tier1Due) {
+      const due = cycle.dueDateLabel ? parseCreditDue(cycle.dueDateLabel) : null
+      if (!due || due.monthIndex !== selectedMonthIndex) continue
+      const saved = savedClearings[cycle.id]
+      let fromReserve: number
+      let fromMonthFunds: number
+      let fromStash: number
+      let payment: number
+      if (saved) {
+        fromReserve = saved.reserveUsed
+        fromMonthFunds = saved.fromMonthFunds
+        fromStash = saved.fromStash
+        payment = saved.payment
+        monthRemaining = Math.max(0, Math.round((monthRemaining - fromMonthFunds) * 100) / 100)
+        stashRemaining = Math.max(0, Math.round((stashRemaining - fromStash) * 100) / 100)
+      } else {
+        const funding = initialCreditFundingToMinDue({
+          availableReserve: cycle.reservedPaymentFunds,
+          minimumDue: cycle.minimumDue,
+          availableMonthFunds: monthRemaining,
+          availableStash: stashRemaining,
+        })
+        fromReserve = funding.reserveUsed
+        fromMonthFunds = funding.fromMonthFunds
+        fromStash = funding.fromStash
+        payment = clearingPayment(funding)
+        monthRemaining = Math.max(0, Math.round((monthRemaining - fromMonthFunds) * 100) / 100)
+        stashRemaining = Math.max(0, Math.round((stashRemaining - fromStash) * 100) / 100)
+      }
+      const demo = cycle.demoStatus
+      const markedPending =
+        saved?.markedPending ?? demo === "pending"
+      // Prefer saved settlement flags so Undo settle can override demo defaults.
+      const settled = saved
+        ? saved.settled === true
+        : demo === "settled"
+      const paid =
+        settled ||
+        demo === "paid" ||
+        (!markedPending && creditPaymentIsPaid(due, selectedMonthIndex, selectedMonthFlags))
+      rows.push({
+        ...cycle,
+        payment,
+        fromReserve,
+        fromMonthFunds,
+        fromStash,
+        additionalNeeded: fromMonthFunds,
+        paid,
+        markedPending,
+        settled,
+        belowMin: cycle.minimumDue > 0 && payment + 0.001 < cycle.minimumDue,
+      })
+    }
+    return rows
+  })()
   const additionalFundsNeededForCards = creditPaymentRows.reduce(
-    (sum, row) => sum + row.additionalNeeded,
+    (sum, row) => sum + row.fromMonthFunds,
     0,
   )
   const expectedNet =
@@ -1349,30 +1458,96 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const editingLivingGlyph = editingLiving ? SNAPSHOT_LIVING_GLYPH[editingLiving.id] : null
   const editingLivingFunded = Math.max(0, Number(livingTargetDraft) || 0)
   const editingLivingRemaining = editingLiving ? editingLivingFunded - editingLiving.spent : 0
+  const editingLivingIsMonthOnly = !!editingLiving?.id.startsWith("added-living-")
+  const livingForwardMonthRange =
+    selectedMonth === MONTH_LABELS[MONTH_LABELS.length - 1]
+      ? selectedMonth
+      : `${selectedMonth} - ${MONTH_LABELS[MONTH_LABELS.length - 1]}`
+  const livingDeleteTxnCount = editingLiving
+    ? MONTH_ACTIVITY.filter(
+        (txn) => countsTowardMonth(txn) && displayCategory(txn) === editingLiving.id,
+      ).length
+    : 0
+  const livingEditDirty =
+    !!editingLiving &&
+    (livingNameDraft.trim() !== editingLiving.name ||
+      editingLivingFunded !== editingLiving.target)
   const editingBill = budgetBills.find((bill) => bill.id === billEditId) ?? null
 
   const openLivingEdit = (line: SnapshotLivingLine) => {
     setLivingEditId(line.id)
     setLivingTargetDraft(String(line.target))
+    setLivingTargetEditText(String(line.target))
     setLivingNameDraft(line.name)
     setRenamingLiving(false)
+    setEditingLivingTarget(false)
     setLivingDeleteOpen(false)
   }
 
   const closeLivingEdit = () => {
     setLivingEditId(null)
     setRenamingLiving(false)
+    setEditingLivingTarget(false)
     setLivingDeleteOpen(false)
+  }
+
+  const startLivingRename = () => {
+    livingNameAtRenameStart.current = livingNameDraft
+    setRenamingLiving(true)
+  }
+
+  const cancelLivingRename = () => {
+    if (skipLivingRenameCancel.current) {
+      skipLivingRenameCancel.current = false
+      setRenamingLiving(false)
+      return
+    }
+    setLivingNameDraft(livingNameAtRenameStart.current)
+    setRenamingLiving(false)
+  }
+
+  const commitLivingRename = () => {
+    setRenamingLiving(false)
+  }
+
+  const startLivingTargetEdit = () => {
+    setLivingTargetEditText(livingTargetDraft)
+    setEditingLivingTarget(true)
+  }
+
+  const cancelLivingTargetEdit = () => {
+    if (skipLivingTargetCancel.current) {
+      skipLivingTargetCancel.current = false
+      setEditingLivingTarget(false)
+      return
+    }
+    setLivingTargetEditText(livingTargetDraft)
+    setEditingLivingTarget(false)
+  }
+
+  const commitLivingTargetDraft = () => {
+    setLivingTargetDraft(String(Math.max(0, Number(livingTargetEditText) || 0)))
+    setEditingLivingTarget(false)
   }
 
   const saveLivingEdit = () => {
     if (!livingEditId) return
     const trimmed = livingNameDraft.trim()
     if (trimmed) {
-      setLivingNameOverrides((current) => ({
-        ...current,
-        [`${selectedMonth}:${livingEditId}`]: trimmed,
-      }))
+      const isMonthOnly = livingEditId.startsWith("added-living-")
+      const start = MONTH_LABELS.indexOf(selectedMonth)
+      const monthsToRename = isMonthOnly
+        ? ([selectedMonth] as MonthLabel[])
+        : start >= 0
+          ? MONTH_LABELS.slice(start)
+          : ([selectedMonth] as MonthLabel[])
+      setLivingNameOverrides((current) => {
+        const next = { ...current }
+        for (const month of monthsToRename) {
+          next[`${month}:${livingEditId}`] = trimmed
+        }
+        return next
+      })
     }
     setLivingBudget(livingEditId, Math.max(0, Number(livingTargetDraft) || 0))
     closeLivingEdit()
@@ -1382,16 +1557,45 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     if (!editingLiving) return
     const id = editingLiving.id
     const isMonthOnly = id.startsWith("added-living-")
+
+    const txnIds = MONTH_ACTIVITY.filter(
+      (txn) => countsTowardMonth(txn) && displayCategory(txn) === id,
+    ).map((txn) => txn.id)
+    if (txnIds.length > 0) {
+      setAssignments((current) => {
+        const next = { ...current }
+        for (const txnId of txnIds) next[txnId] = null
+        return next
+      })
+      setActivityOverrides((current) => {
+        let changed = false
+        const next = { ...current }
+        for (const txnId of txnIds) {
+          const patch = next[txnId]
+          if (!patch) continue
+          next[txnId] = { ...patch, categoryId: null }
+          changed = true
+        }
+        return changed ? next : current
+      })
+    }
+
     if (isMonthOnly) {
       setAddedLivingByMonth((current) => ({
         ...current,
         [selectedMonth]: (current[selectedMonth] ?? []).filter((line) => line.id !== id),
       }))
     } else {
+      const start = MONTH_LABELS.indexOf(selectedMonth)
+      const monthsToArchive =
+        start >= 0 ? MONTH_LABELS.slice(start) : ([selectedMonth] as MonthLabel[])
       setRemovedLivingIds((current) => {
-        const existing = current[selectedMonth] ?? []
-        if (existing.includes(id)) return current
-        return { ...current, [selectedMonth]: [...existing, id] }
+        const next = { ...current }
+        for (const month of monthsToArchive) {
+          const existing = next[month] ?? []
+          if (!existing.includes(id)) next[month] = [...existing, id]
+        }
+        return next
       })
     }
     closeLivingEdit()
@@ -1399,14 +1603,38 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
 
   const openNewExpense = () => {
     setNewExpenseName("")
-    setNewExpenseFunded("")
+    setNewExpenseFunded("0")
+    setNewExpenseFundedEditText("0")
+    setEditingNewExpenseFunded(false)
     setNewExpenseOpen(true)
+  }
+
+  const newExpenseFundedAmount = Math.max(0, Number(newExpenseFunded) || 0)
+
+  const startNewExpenseFundedEdit = () => {
+    setNewExpenseFundedEditText(newExpenseFunded)
+    setEditingNewExpenseFunded(true)
+  }
+
+  const cancelNewExpenseFunded = () => {
+    if (skipNewExpenseFundedCancel.current) {
+      skipNewExpenseFundedCancel.current = false
+      setEditingNewExpenseFunded(false)
+      return
+    }
+    setNewExpenseFundedEditText(newExpenseFunded)
+    setEditingNewExpenseFunded(false)
+  }
+
+  const commitNewExpenseFunded = () => {
+    setNewExpenseFunded(String(Math.max(0, Number(newExpenseFundedEditText) || 0)))
+    setEditingNewExpenseFunded(false)
   }
 
   const saveNewExpense = () => {
     const name = newExpenseName.trim()
     if (!name) return
-    const funded = Math.max(0, Number(newExpenseFunded) || 0)
+    const funded = newExpenseFundedAmount
     const id = `added-living-${selectedMonth}-${Date.now()}`
     setAddedLivingByMonth((current) => ({
       ...current,
@@ -1484,16 +1712,26 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     const previousDelta = previous ? previous.remainingToStash - previous.fromStash : 0
     const markedPending =
       intent === "pending" ? true : intent === "due" ? false : previous?.markedPending ?? false
-    adjustStash(remainingToStash - draft.fromStash - previousDelta)
+    const settled =
+      intent === "settle"
+        ? true
+        : intent === "undo-settle" || intent === "due" || intent === "pending"
+          ? false
+          : previous?.settled
+    // Undo settle does not reverse Stash again here; split stays, status returns to Paid.
+    if (intent !== "undo-settle") {
+      adjustStash(remainingToStash - draft.fromStash - previousDelta)
+    }
     setSavedClearings((current) => ({
       ...current,
       [clearingStatement.id]: {
         reserveUsed: draft.reserveUsed,
         fromMonthFunds: draft.fromMonthFunds,
         fromStash: draft.fromStash,
-        remainingToStash,
+        remainingToStash: intent === "undo-settle" ? previous?.remainingToStash ?? 0 : remainingToStash,
         payment,
         markedPending,
+        settled,
       },
     }))
   }
@@ -1501,11 +1739,33 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const clearingRow = clearingStatement
     ? creditPaymentRows.find((cycle) => cycle.id === clearingStatement.id)
     : undefined
-  const clearingStatus: CreditPaymentPlanStatus = clearingRow?.markedPending
-    ? "pending"
-    : clearingRow?.paid
-      ? "paid"
-      : "planned"
+  const clearingStatus: CreditPaymentPlanStatus = clearingRow?.settled
+    ? "settled"
+    : clearingRow?.markedPending
+      ? "pending"
+      : clearingRow?.paid
+        ? "paid"
+        : "planned"
+
+  const matchedTransactionFor = (cycleId: string) => {
+    if (cycleId === "citi-cycle-dec-paid") {
+      return {
+        id: "txn-citi-pay-dec",
+        dateLabel: "Dec 4, 2026",
+        payee: "CITI CARD ONLINE PAYMENT",
+        amount: 325,
+      }
+    }
+    if (cycleId === "chase-cycle-dec-settled") {
+      return {
+        id: "txn-chase-pay-dec",
+        dateLabel: "Dec 7, 2026",
+        payee: "CHASE CREDIT CRD EPAY",
+        amount: 155,
+      }
+    }
+    return undefined
+  }
 
   const cardModals = useLogbookCardModals({
     selectedMonth,
@@ -1654,11 +1914,14 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                   setActivityFocus("unassigned")
                   setActiveTab("activity")
                 }}
-                className="w-fit cursor-pointer self-start rounded-[2px] border border-[#0087D2]/35 bg-[#0087D2]/10 px-2.5 py-1 text-left font-sans text-[13px] font-medium tabular-nums text-[#0087D2] transition-colors hover:border-[#0087D2]/50 hover:bg-[#0087D2]/15"
+                className="inline-flex w-fit cursor-pointer items-center gap-1.5 self-start rounded-[2px] border border-rose-300 bg-rose-50 px-2.5 py-1 text-left font-sans text-[13px] font-medium tabular-nums text-rose-700 transition-colors hover:border-rose-400 hover:bg-rose-100/80"
               >
-                {unassignedCount === 1
-                  ? "1 transaction needs a category →"
-                  : `${unassignedCount} transactions need a category →`}
+                <CircleAlert className="h-3.5 w-3.5 shrink-0 stroke-[1.75]" aria-hidden />
+                <span>
+                  {unassignedCount === 1
+                    ? "1 transaction needs a category →"
+                    : `${unassignedCount} transactions need a category →`}
+                </span>
               </button>
             ) : null}
             <div className="grid grid-cols-2 items-start gap-4">
@@ -1738,7 +2001,7 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                           ) : (
                             <CreditCard className="h-4 w-4 shrink-0 stroke-[1.5] text-slate-500" aria-hidden />
                           )}
-                          Credit Card Payments from {monthName} Funds
+                          {monthName} funds used for credit card payments
                         </span>
                         <span className={cn("shrink-0 text-sm font-medium tabular-nums text-slate-700", amountInter.className)}>
                           {fmtSignedDollars(-additionalFundsNeededForCards)}
@@ -1812,9 +2075,9 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                   <span className="min-w-0">
                     <span className="sr-only">Category</span>
                   </span>
-                  <span className="whitespace-nowrap text-right">Total Funded</span>
+                  <span className="whitespace-nowrap text-right">Budget</span>
                   <span className="whitespace-nowrap text-right">Spent</span>
-                  <span className="whitespace-nowrap text-right">Remaining</span>
+                  <span className="whitespace-nowrap text-right">Available</span>
                 </div>
                 <ul className="divide-y divide-stone-100">
                   {livingLines.map((line) => {
@@ -1877,40 +2140,44 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                   })}
                 </ul>
                 </div>
-                <div
-                  className={cn(
-                    livingExpenseCols,
-                    "border-t border-sky-200 bg-sky-100/80 px-3 py-2 text-[13px] font-semibold text-slate-800",
-                  )}
-                >
-                  <span className="text-center uppercase tracking-wide">Total</span>
-                  <span
-                    className={cn(
-                      "text-right text-[11px] font-semibold tabular-nums text-slate-700",
-                      amountInter.className,
-                    )}
-                  >
-                    {fmtDollars(livingFundedTotal)}
-                  </span>
-                  <span
-                    className={cn(
-                      "text-right text-[11px] font-semibold tabular-nums text-slate-700",
-                      amountInter.className,
-                    )}
-                  >
-                    {fmtDollars(livingSpentTotal)}
-                  </span>
-                  <span
-                    className={cn(
-                      "text-right text-[11px] font-semibold tabular-nums",
-                      amountInter.className,
-                      livingRemainingTotal < 0 ? "text-rose-700" : "text-emerald-700",
-                    )}
-                  >
-                    {livingRemainingTotal < 0
-                      ? `-${fmtDollars(livingRemainingTotal)}`
-                      : fmtDollars(livingRemainingTotal)}
-                  </span>
+                <div className="border-t border-sky-200 bg-sky-100/80">
+                  <div className="px-3">
+                    <div
+                      className={cn(
+                        livingExpenseCols,
+                        "-mx-2 px-2 py-2 text-[13px] font-semibold text-slate-800",
+                      )}
+                    >
+                      <span className="text-center uppercase tracking-wide">Total</span>
+                      <span
+                        className={cn(
+                          "text-right text-[11px] font-semibold tabular-nums text-slate-700",
+                          amountInter.className,
+                        )}
+                      >
+                        {fmtDollars(livingFundedTotal)}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-right text-[11px] font-semibold tabular-nums text-slate-700",
+                          amountInter.className,
+                        )}
+                      >
+                        {fmtDollars(livingSpentTotal)}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-right text-[11px] font-semibold tabular-nums",
+                          amountInter.className,
+                          livingRemainingTotal < 0 ? "text-rose-700" : "text-emerald-700",
+                        )}
+                      >
+                        {livingRemainingTotal < 0
+                          ? `-${fmtDollars(livingRemainingTotal)}`
+                          : fmtDollars(livingRemainingTotal)}
+                      </span>
+                    </div>
+                  </div>
                 </div>
               </article>
 
@@ -1937,23 +2204,14 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                   </button>
                 </div>
                 <div className="px-3">
-                  <div
-                    className={cn(
-                      creditPayCols,
-                      "-mx-2 px-2 py-1.5 text-[10px] font-medium leading-tight text-slate-400",
-                    )}
-                  >
-                    <span className="min-w-0">
-                      <span className="sr-only">Card</span>
-                    </span>
-                    <span className="whitespace-nowrap text-center">From Reserve</span>
-                    <span aria-hidden />
-                    <span className="whitespace-nowrap text-center">From {selectedMonth} funds</span>
-                    <span aria-hidden />
-                    <span className="whitespace-nowrap text-center">Payment</span>
-                  </div>
                   <ul>
-                    {creditPaymentRows.map((cycle) => (
+                    {creditPaymentRows.map((cycle) => {
+                      const fullyFromReserves =
+                        cycle.payment > 0 &&
+                        cycle.fromMonthFunds <= 0.001 &&
+                        cycle.fromStash <= 0.001 &&
+                        cycle.fromReserve > 0.001
+                      return (
                       <li key={cycle.id} className="border-b border-stone-100 last:border-b-0">
                         <button
                           type="button"
@@ -1968,9 +2226,11 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                               lastCycleTotalSpend: cycle.newSpending,
                               minDueFromIssuer: cycle.minimumDue,
                               availableReserve: cycle.reservedPaymentFunds,
+                              payUrl: cardPayUrls[cardPayKey(cycle)],
+                              matchedTransaction: matchedTransactionFor(cycle.id),
                             })
                           }
-                          aria-label={`${cycle.cardLabel} ${cycle.lastFour} statement`}
+                          aria-label={`${cycle.cardLabel} ${cycle.lastFour}, payment ${fmtDollars(cycle.payment)}`}
                           className={cn(
                             creditPayCols,
                             budgetRowHover,
@@ -1979,16 +2239,26 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                         >
                         <span className="flex min-w-0 items-center gap-3.5">
                           {cycle.markedPending ? (
-                            <span className="flex w-14 shrink-0 items-center justify-center font-mono text-[10px] font-semibold uppercase leading-none tracking-wide text-orange-700/90">
+                            <span className="flex w-[5.75rem] shrink-0 items-center justify-center font-mono text-[10px] font-semibold uppercase leading-none tracking-wide text-orange-700/90">
                               Pending
                             </span>
+                          ) : cycle.settled ? (
+                            <span className="flex w-[5.75rem] shrink-0 flex-col items-center justify-center gap-0.5 font-mono text-[10px] font-semibold uppercase leading-none text-slate-500">
+                              <ReceivedCheckIcon className="h-3.5 w-3.5 text-slate-500" />
+                              Settled
+                            </span>
                           ) : cycle.paid ? (
-                            <span className="flex w-14 shrink-0 flex-col items-center justify-center gap-0.5 font-mono text-[10px] font-semibold uppercase leading-none text-emerald-700">
-                              <ReceivedCheckIcon className="h-3.5 w-3.5 text-emerald-600" />
-                              Paid
+                            <span className="flex w-[5.75rem] shrink-0 flex-col items-center justify-center gap-0.5 text-center">
+                              <span className="font-mono text-[10px] font-semibold uppercase leading-none tracking-wide text-emerald-700">
+                                Paid
+                              </span>
+                              <span className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] font-semibold leading-none text-[#0087D2]">
+                                Settle
+                                <ChevronRight className="h-3 w-3 shrink-0 stroke-[2.5]" aria-hidden />
+                              </span>
                             </span>
                           ) : cycle.dueDateLabel ? (
-                            <span className="flex w-14 shrink-0 flex-col items-center">
+                            <span className="flex w-[5.75rem] shrink-0 flex-col items-center">
                               <span className="text-[9px] font-semibold uppercase leading-none tracking-wide text-slate-400">
                                 Due
                               </span>
@@ -2003,9 +2273,6 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                             </span>
                           ) : null}
                           <span className="flex min-w-0 items-center gap-1.5">
-                            <span className="truncate text-[13px] text-slate-800">
-                              {cycle.cardLabel}
-                            </span>
                             <span
                               className={cn(
                                 "inline-flex h-4 shrink-0 items-center rounded-[2px] border px-1 text-[10px] font-medium tabular-nums leading-none",
@@ -2016,68 +2283,69 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                             >
                               {cycle.lastFour}
                             </span>
+                            <span className="truncate text-[13px] text-slate-800">
+                              {cycle.cardLabel}
+                            </span>
                           </span>
                         </span>
-                        <span
-                          className={cn(
-                            "text-center text-[11px] font-medium tabular-nums text-slate-500",
-                            amountInter.className,
+                        <span className="flex flex-col items-end justify-center">
+                          <span
+                            className={cn(
+                              "text-right text-[13px] font-semibold tabular-nums text-slate-800",
+                              amountInter.className,
+                            )}
+                          >
+                            {fmtDollars(cycle.payment)}
+                          </span>
+                          {cycle.belowMin ? (
+                            <span className="text-[10px] font-medium leading-tight text-rose-700">
+                              *Below Min
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="flex min-w-0 max-w-full flex-wrap items-center justify-start gap-1.5 overflow-hidden">
+                          {fullyFromReserves ? (
+                            <span className={cn(creditFundingPillClass, amountInter.className)}>
+                              From reserves
+                            </span>
+                          ) : (
+                            <>
+                              {cycle.fromReserve > 0.001 ? (
+                                <span className={cn(creditFundingPillClass, amountInter.className)}>
+                                  Reserves {fmtDollars(cycle.fromReserve)}
+                                </span>
+                              ) : null}
+                              {cycle.fromMonthFunds > 0.001 ? (
+                                <span className={cn(creditFundingPillClass, amountInter.className)}>
+                                  {selectedMonth} {fmtDollars(cycle.fromMonthFunds)}
+                                </span>
+                              ) : null}
+                              {cycle.fromStash > 0.001 ? (
+                                <span className={cn(creditFundingPillClass, amountInter.className)}>
+                                  Stash {fmtDollars(cycle.fromStash)}
+                                </span>
+                              ) : null}
+                            </>
                           )}
-                        >
-                          {fmtDollars(cycle.fromReserve)}
-                        </span>
-                        <span
-                          className="flex items-center justify-center text-[11px] leading-none text-slate-400"
-                          aria-hidden
-                        >
-                          +
-                        </span>
-                        <span
-                          className={cn(
-                            "text-center text-[11px] font-medium tabular-nums text-slate-700",
-                            amountInter.className,
-                          )}
-                        >
-                          {fmtDollars(cycle.additionalNeeded)}
-                        </span>
-                        <span
-                          className="flex items-center justify-center text-[11px] leading-none text-slate-400"
-                          aria-hidden
-                        >
-                          =
-                        </span>
-                        <span
-                          className={cn(
-                            "text-center text-[11px] font-medium tabular-nums text-slate-700",
-                            amountInter.className,
-                          )}
-                        >
-                          {fmtDollars(cycle.payment)}
                         </span>
                         </button>
                       </li>
-                    ))}
+                      )
+                    })}
                   </ul>
                 </div>
-                <div
-                  className={cn(
-                    creditPayCols,
-                    "border-t border-sky-200 bg-sky-100/80 py-2 pl-3 pr-7 text-[13px] font-semibold text-slate-800",
-                  )}
-                >
-                  <span className="col-span-3 flex min-w-0 justify-center px-2 text-center leading-snug">
-                    Card Payments from {monthName} funds
+                <div className="relative flex items-baseline justify-end border-t border-sky-200 bg-sky-100/80 px-3 py-2 text-[13px] font-semibold text-slate-800">
+                  <span className="absolute left-1/2 -translate-x-1/2 whitespace-nowrap text-center tracking-wide">
+                    {monthName} funds used for credit card payments
                   </span>
                   <span
                     className={cn(
-                      "text-center text-[11px] font-semibold tabular-nums text-slate-800",
+                      "relative shrink-0 tabular-nums text-slate-800",
                       amountInter.className,
                     )}
                   >
                     {fmtDollars(additionalFundsNeededForCards)}
                   </span>
-                  <span aria-hidden />
-                  <span aria-hidden />
                 </div>
               </article>
 
@@ -2663,262 +2931,461 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
         statement={clearingStatement}
         open={clearingStatement !== null}
         saved={
-          clearingStatement && savedClearings[clearingStatement.id]
-            ? {
-                reserveUsed: savedClearings[clearingStatement.id].reserveUsed,
-                fromMonthFunds: savedClearings[clearingStatement.id].fromMonthFunds,
-                fromStash: savedClearings[clearingStatement.id].fromStash,
-                remainingChoice:
-                  savedClearings[clearingStatement.id].remainingToStash > 0 ? "stash" : "leave",
-              }
+          clearingStatement
+            ? savedClearings[clearingStatement.id]
+              ? {
+                  reserveUsed: savedClearings[clearingStatement.id].reserveUsed,
+                  fromMonthFunds: savedClearings[clearingStatement.id].fromMonthFunds,
+                  fromStash: savedClearings[clearingStatement.id].fromStash,
+                  remainingChoice:
+                    savedClearings[clearingStatement.id].remainingToStash > 0 ? "stash" : "leave",
+                }
+              : (() => {
+                  const row = creditPaymentRows.find((entry) => entry.id === clearingStatement.id)
+                  if (!row) return null
+                  return {
+                    reserveUsed: row.fromReserve,
+                    fromMonthFunds: row.fromMonthFunds,
+                    fromStash: row.fromStash,
+                    remainingChoice: "leave" as const,
+                  }
+                })()
             : null
         }
         status={clearingStatus}
+        allowUndoSettle={!isArchivedMonth}
         onOpenChange={(open) => {
           if (!open) setClearingStatement(null)
         }}
         onSave={saveCreditClearing}
+        onSavePayUrl={(key, url) => {
+          setCardPayUrls((current) => ({ ...current, [key]: url }))
+          setClearingStatement((current) => (current ? { ...current, payUrl: url } : current))
+        }}
       />
 
       <Dialog open={!!editingLiving} onOpenChange={(open) => !open && closeLivingEdit()}>
         <DialogContent
-          className="gap-3 rounded-[2px] border border-slate-300 p-4 shadow-md sm:max-w-md"
+          className="gap-0 rounded-[2px] border border-slate-300 bg-white p-0 shadow-none sm:max-w-md"
           showCloseButton
         >
           {editingLiving ? (
             <>
-              <DialogHeader className="gap-1.5">
-                <DialogTitle className="sr-only">
-                  {monthName} {livingNameDraft || editingLiving.name}
+              <DialogHeader className="gap-1 border-b border-slate-200 bg-white px-4 py-3 pr-12 text-left">
+                <DialogTitle className="flex min-w-0 items-center gap-1.5 font-sans text-[15px] font-bold tracking-tight text-slate-700">
+                  <span className="shrink-0">Living Expenses</span>
+                  <span className="mx-1 shrink-0 font-normal text-slate-300" aria-hidden>
+                    |
+                  </span>
+                  <span className="truncate text-[13px] font-semibold text-slate-800">{monthName}</span>
                 </DialogTitle>
-                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 pr-6 font-sans">
-                  <span className="text-base font-bold text-slate-900">{monthName}</span>
-                  <span className="flex min-w-0 items-center gap-1.5 text-sm font-medium text-slate-800">
-                    {editingLivingGlyph ? (
-                      <editingLivingGlyph.Icon
-                        className={cn("h-4 w-4 shrink-0 stroke-[1.5]", editingLivingGlyph.className)}
-                        aria-hidden
-                      />
-                    ) : null}
+              </DialogHeader>
+
+              <div className="bg-white px-4 py-3 font-sans">
+                <section className="overflow-hidden rounded-[2px] border border-sky-200 bg-slate-50">
+                  <div className="border-b border-sky-200 bg-sky-100/80 px-3 py-2">
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {editingLivingGlyph ? (
+                        <editingLivingGlyph.Icon
+                          className={cn("h-4 w-4 shrink-0 stroke-[1.5]", editingLivingGlyph.className)}
+                          aria-hidden
+                        />
+                      ) : null}
+                      {renamingLiving ? (
+                        <input
+                          autoFocus
+                          value={livingNameDraft}
+                          aria-label="Category name"
+                          onChange={(event) => setLivingNameDraft(event.target.value)}
+                          onBlur={cancelLivingRename}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault()
+                              skipLivingRenameCancel.current = true
+                              commitLivingRename()
+                            }
+                            if (event.key === "Escape") {
+                              event.preventDefault()
+                              cancelLivingRename()
+                            }
+                          }}
+                          className="h-6 min-w-0 flex-1 rounded-[2px] border border-slate-300 bg-white px-1.5 text-[13px] font-semibold text-slate-800 outline-none focus:border-[#0087D2]"
+                        />
+                      ) : (
+                        <h3 className="min-w-0 truncate text-[13px] font-semibold text-[#0087D2]">
+                          {livingNameDraft || editingLiving.name}
+                        </h3>
+                      )}
+                      {renamingLiving ? (
+                        <>
+                          <button
+                            type="button"
+                            aria-label="Save category name"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={commitLivingRename}
+                            className="cursor-pointer shrink-0 p-0 text-[11px] font-semibold text-[#0087D2] hover:text-[#006BB3] hover:underline"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Cancel rename"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={cancelLivingRename}
+                            className="shrink-0 cursor-pointer text-slate-400 hover:text-slate-600"
+                          >
+                            <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label="Rename category"
+                          onClick={startLivingRename}
+                          className="shrink-0 cursor-pointer text-slate-400 hover:text-[#0087D2]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+                        </button>
+                      )}
+                    </div>
                     {renamingLiving ? (
-                      <input
-                        autoFocus
-                        value={livingNameDraft}
-                        aria-label="Category name"
-                        onChange={(event) => setLivingNameDraft(event.target.value)}
-                        onBlur={() => setRenamingLiving(false)}
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault()
-                            setRenamingLiving(false)
-                          }
-                        }}
-                        className="h-6 w-40 min-w-0 rounded-[2px] border border-slate-300 bg-white px-1.5 text-sm font-medium text-slate-800 outline-none focus:border-[#0087D2]"
-                      />
-                    ) : (
-                      <span className="min-w-0 truncate">{livingNameDraft || editingLiving.name}</span>
-                    )}
+                      <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                        {editingLivingIsMonthOnly
+                          ? `Renames this category for ${selectedMonth} only.`
+                          : `Renames this category for ${livingForwardMonthRange}.`}
+                      </p>
+                    ) : null}
+                  </div>
+                  <div className="space-y-2.5 py-3 pl-6 pr-3">
+                    <div className={livingEditCols}>
+                      <span className="text-[13px] font-semibold text-slate-800">Budget</span>
+                      {editingLivingTarget ? (
+                        <input
+                          id="living-total-funded"
+                          autoFocus
+                          type="number"
+                          min={0}
+                          step={1}
+                          inputMode="numeric"
+                          aria-label="Budget"
+                          value={livingTargetEditText}
+                          onChange={(event) => setLivingTargetEditText(event.target.value)}
+                          onFocus={(event) => event.currentTarget.select()}
+                          onMouseUp={(event) => event.preventDefault()}
+                          onBlur={cancelLivingTargetEdit}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault()
+                              skipLivingTargetCancel.current = true
+                              commitLivingTargetDraft()
+                            }
+                            if (event.key === "Escape") {
+                              event.preventDefault()
+                              cancelLivingTargetEdit()
+                            }
+                          }}
+                          className={cn(
+                            "w-full rounded-[2px] border border-slate-300 bg-white px-2 py-1 text-right text-[15px] font-semibold tabular-nums text-slate-900 outline-none [appearance:textfield] focus:border-[#0087D2] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                            amountInter.className,
+                          )}
+                        />
+                      ) : (
+                        <span
+                          className={cn(
+                            "block w-full text-right text-[15px] font-semibold tabular-nums text-slate-900",
+                            amountInter.className,
+                          )}
+                        >
+                          {fmtDollars(editingLivingFunded)}
+                        </span>
+                      )}
+                      <span className="flex w-full items-center gap-0.5">
+                        {editingLivingTarget ? (
+                          <>
+                            <button
+                              type="button"
+                              aria-label="Save budget"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={commitLivingTargetDraft}
+                              className="cursor-pointer p-0 font-sans text-[11px] font-semibold text-[#0087D2] hover:text-[#006BB3] hover:underline"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              aria-label="Cancel budget edit"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={cancelLivingTargetEdit}
+                              className="shrink-0 cursor-pointer text-slate-400 hover:text-slate-600"
+                            >
+                              <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label="Edit budget"
+                            onClick={startLivingTargetEdit}
+                            className="cursor-pointer p-0 text-[#0087D2] hover:text-[#006BB3]"
+                          >
+                            <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+                          </button>
+                        )}
+                      </span>
+                    </div>
+                    <div className={livingEditCols}>
+                      <span className="text-[13px] text-slate-600">Spent</span>
+                      <span
+                        className={cn(
+                          "block w-full text-right text-[13px] font-medium tabular-nums text-slate-500",
+                          amountInter.className,
+                        )}
+                      >
+                        {fmtDollars(editingLiving.spent)}
+                      </span>
+                      <span />
+                    </div>
+                    <div className={livingEditCols}>
+                      <span className="text-[13px] text-slate-600">Available</span>
+                      <span
+                        className={cn(
+                          "block w-full text-right text-[13px] tabular-nums",
+                          amountInter.className,
+                          editingLivingRemaining < 0
+                            ? "font-semibold text-rose-700"
+                            : "font-semibold text-emerald-700",
+                        )}
+                      >
+                        {editingLivingRemaining < 0
+                          ? `-${fmtDollars(editingLivingRemaining)}`
+                          : fmtDollars(editingLivingRemaining)}
+                      </span>
+                      <span />
+                    </div>
+                  </div>
+                </section>
+              </div>
+
+              {livingDeleteOpen ? (
+                <div className="space-y-2 border-t border-slate-200 bg-white px-4 py-3 font-sans">
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                    <p className="text-[13px] font-bold text-red-600">
+                      {editingLivingIsMonthOnly
+                        ? `Remove the ${editingLiving.name} category for ${selectedMonth}?`
+                        : `Remove the ${editingLiving.name} category for ${livingForwardMonthRange}?`}
+                    </p>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setLivingDeleteOpen(false)}
+                        className="cursor-pointer rounded-[2px] border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-stone-50"
+                      >
+                        No, Go Back
+                      </button>
+                      <button
+                        type="button"
+                        onClick={confirmLivingDelete}
+                        className="cursor-pointer rounded-[2px] border border-red-600 bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+                      >
+                        Yes, Remove
+                      </button>
+                    </div>
+                  </div>
+                  {livingDeleteTxnCount > 0 ? (
+                    <p className="text-[12px] leading-snug text-slate-500">
+                      {livingDeleteTxnCount}{" "}
+                      {livingDeleteTxnCount === 1 ? "transaction" : "transactions"} will become
+                      unassigned.
+                    </p>
+                  ) : null}
+                  {editingLivingIsMonthOnly ? (
+                    <p className="text-[12px] leading-snug text-slate-500">
+                      Removes it from {monthName}. It was added for this month only.
+                    </p>
+                  ) : (
+                    <p className="text-[12px] leading-snug text-slate-500">
+                      Skip {monthName} only? Set Budget to $0 instead.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200 bg-white px-4 py-3 font-sans">
+                  <button
+                    type="button"
+                    onClick={() => setLivingDeleteOpen(true)}
+                    className="cursor-pointer rounded-[2px] border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+                  >
+                    Delete
+                  </button>
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onMouseDown={(event) => {
-                        event.preventDefault()
-                        if (renamingLiving) setRenamingLiving(false)
-                      }}
-                      onClick={() => {
-                        if (!renamingLiving) setRenamingLiving(true)
-                      }}
-                      aria-label={renamingLiving ? "Close rename" : "Rename category"}
-                      className={cn(
-                        "shrink-0 cursor-pointer",
-                        renamingLiving
-                          ? "text-rose-400 hover:text-rose-600"
-                          : "text-[11px] font-normal text-slate-400 underline decoration-slate-300 underline-offset-2 hover:text-[#0087D2] hover:decoration-[#0087D2]",
-                      )}
+                      onClick={closeLivingEdit}
+                      className="cursor-pointer rounded-[2px] border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-stone-50"
                     >
-                      {renamingLiving ? (
-                        <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
-                      ) : (
-                        "rename"
-                      )}
+                      Cancel
                     </button>
-                  </span>
+                    <button
+                      type="button"
+                      onClick={saveLivingEdit}
+                      disabled={!livingEditDirty}
+                      className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#006BB3] disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100"
+                    >
+                      Save
+                    </button>
+                  </div>
                 </div>
-              </DialogHeader>
-              <div className="flex flex-col gap-1">
-                <label className={livingEditCols}>
-                  <span className="font-sans text-[13px] text-slate-700">Total Funded</span>
-                  <input
-                    autoFocus
-                    type="number"
-                    min={0}
-                    step={1}
-                    inputMode="numeric"
-                    aria-label="Total Funded"
-                    value={livingTargetDraft}
-                    onChange={(event) => setLivingTargetDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault()
-                        saveLivingEdit()
-                      }
-                    }}
-                    className={cn(
-                      "h-7 w-full rounded-[2px] border border-slate-300 bg-white px-1.5 text-right text-[11px] font-medium tabular-nums text-slate-900 outline-none [appearance:textfield] focus:border-[#0087D2] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
-                      amountInter.className,
-                    )}
-                  />
-                </label>
-                <div className={livingEditCols}>
-                  <span className="font-sans text-[13px] text-slate-600">Spent</span>
-                  <span
-                    className={cn(
-                      "flex h-7 items-center justify-end border border-transparent px-1.5 text-[11px] font-medium tabular-nums text-slate-700",
-                      amountInter.className,
-                    )}
-                  >
-                    {fmtDollars(editingLiving.spent)}
-                  </span>
-                </div>
-                <div className={livingEditCols}>
-                  <span className="font-sans text-[13px] text-slate-600">Remaining</span>
-                  <span
-                    className={cn(
-                      "flex h-7 items-center justify-end border border-transparent px-1.5 text-[11px] tabular-nums",
-                      amountInter.className,
-                      editingLivingRemaining < 0 ? "font-semibold text-rose-700" : "font-medium text-slate-500",
-                    )}
-                  >
-                    {editingLivingRemaining < 0
-                      ? `-${fmtDollars(editingLivingRemaining)}`
-                      : fmtDollars(editingLivingRemaining)}
-                  </span>
-                </div>
-              </div>
-              <DialogFooter className="gap-2 sm:justify-between">
-                <button
-                  type="button"
-                  onClick={() => setLivingDeleteOpen(true)}
-                  className="cursor-pointer self-start rounded-[2px] px-1 py-1.5 font-sans text-xs font-semibold text-rose-700 hover:bg-rose-50"
-                >
-                  Delete
-                </button>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={closeLivingEdit}
-                    className="cursor-pointer rounded-[2px] border border-slate-300 px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={saveLivingEdit}
-                    className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 font-sans text-xs font-semibold text-white hover:bg-[#006BB3]"
-                  >
-                    Save
-                  </button>
-                </div>
-              </DialogFooter>
+              )}
             </>
           ) : null}
         </DialogContent>
       </Dialog>
 
-      <AlertDialog open={livingDeleteOpen} onOpenChange={setLivingDeleteOpen}>
-        <AlertDialogContent className="rounded-[2px] sm:max-w-md">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="font-sans text-base">Are you sure?</AlertDialogTitle>
-            <AlertDialogDescription className="text-left text-sm leading-relaxed text-slate-600">
-              {editingLiving?.id.startsWith("added-living-") ? (
-                <>
-                  This removes{" "}
-                  <span className="font-medium text-slate-800">
-                    {livingNameDraft || editingLiving?.name}
-                  </span>{" "}
-                  from {monthName}. It was added for this month only and is not on your template
-                  list.
-                </>
-              ) : (
-                <>
-                  This removes{" "}
-                  <span className="font-medium text-slate-800">
-                    {livingNameDraft || editingLiving?.name}
-                  </span>{" "}
-                  from {monthName} only. You can go to the{" "}
-                  <Link
-                    href="/bills-and-income"
-                    className="font-medium text-[#0087D2] underline-offset-2 hover:underline"
-                    onClick={() => setLivingDeleteOpen(false)}
-                  >
-                    Bills &amp; Income
-                  </Link>{" "}
-                  tab to remove{" "}
-                  <span className="font-medium text-slate-800">
-                    {livingNameDraft || editingLiving?.name}
-                  </span>{" "}
-                  from your template list.
-                </>
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="cursor-pointer rounded-[2px] font-sans text-xs">
-              Cancel
-            </AlertDialogCancel>
-            <AlertDialogAction
-              className="cursor-pointer rounded-[2px] bg-rose-600 font-sans text-xs text-white hover:bg-rose-700"
-              onClick={confirmLivingDelete}
-            >
-              Remove from {monthName}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-
-      <Dialog open={newExpenseOpen} onOpenChange={setNewExpenseOpen}>
+      <Dialog
+        open={newExpenseOpen}
+        onOpenChange={(open) => {
+          setNewExpenseOpen(open)
+          if (!open) setEditingNewExpenseFunded(false)
+        }}
+      >
         <DialogContent
-          className="gap-3 rounded-[2px] border border-slate-300 p-4 shadow-md sm:max-w-sm"
+          className="gap-0 rounded-[2px] border border-slate-300 bg-white p-0 shadow-none sm:max-w-md"
           showCloseButton
         >
-          <DialogHeader className="gap-1">
-            <DialogTitle className="font-sans text-base font-bold text-slate-900">
-              New Expense Category
+          <DialogHeader className="gap-1 border-b border-slate-200 bg-white px-4 py-3 pr-12 text-left">
+            <DialogTitle className="flex min-w-0 items-center gap-1.5 font-sans text-[15px] font-bold tracking-tight text-slate-700">
+              <span className="shrink-0">Living Expenses</span>
+              <span className="mx-1 shrink-0 font-normal text-slate-300" aria-hidden>
+                |
+              </span>
+              <span className="truncate text-[13px] font-semibold text-slate-800">{monthName}</span>
             </DialogTitle>
-            <p className="font-sans text-xs leading-relaxed text-slate-500">
-              Adds an expense category to {monthName} only. Use Bills &amp; Income to change your
-              recurring template.
-            </p>
           </DialogHeader>
-          <label className="block font-sans text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Name
-            <input
-              autoFocus
-              type="text"
-              value={newExpenseName}
-              onChange={(event) => setNewExpenseName(event.target.value)}
-              className="mt-1.5 h-9 w-full rounded-[2px] border border-slate-300 bg-white px-2.5 font-sans text-sm text-slate-900 outline-none focus:border-[#0087D2]"
-            />
-          </label>
-          <label className="block font-sans text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-            Total Funded
-            <input
-              type="number"
-              min={0}
-              step={1}
-              inputMode="numeric"
-              value={newExpenseFunded}
-              onChange={(event) => setNewExpenseFunded(event.target.value)}
-              className={cn(
-                "mt-1.5 h-9 w-full rounded-[2px] border border-slate-300 bg-white px-2.5 text-sm tabular-nums text-slate-900 outline-none focus:border-[#0087D2]",
-                amountInter.className,
-              )}
-            />
-          </label>
-          <DialogFooter className="gap-2 sm:justify-end">
+          <div className="bg-white px-4 py-3 font-sans">
+            <section className="overflow-hidden rounded-[2px] border border-sky-200 bg-slate-50">
+              <div className="border-b border-sky-200 bg-sky-100/80 px-3 py-2">
+                <input
+                  autoFocus
+                  type="text"
+                  value={newExpenseName}
+                  placeholder="New Living Expense Category Name"
+                  aria-label="Category name"
+                  onChange={(event) => setNewExpenseName(event.target.value)}
+                  className="h-7 w-full min-w-0 rounded-[2px] border border-slate-300 bg-white px-1.5 text-[13px] font-semibold text-slate-800 outline-none placeholder:font-medium placeholder:text-slate-400 focus:border-[#0087D2]"
+                />
+                <p className="mt-1 text-[11px] leading-snug text-slate-500">
+                  Adds a category for {monthName} only.
+                </p>
+              </div>
+              <div className="space-y-2.5 py-3 pl-6 pr-3">
+                <div className={livingEditCols}>
+                  <span className="text-[13px] font-semibold text-slate-800">Budget</span>
+                  {editingNewExpenseFunded ? (
+                    <input
+                      id="new-living-total-funded"
+                      autoFocus
+                      type="number"
+                      min={0}
+                      step={1}
+                      inputMode="numeric"
+                      aria-label="Budget"
+                      value={newExpenseFundedEditText}
+                      onChange={(event) => setNewExpenseFundedEditText(event.target.value)}
+                      onFocus={(event) => event.currentTarget.select()}
+                      onMouseUp={(event) => event.preventDefault()}
+                      onBlur={cancelNewExpenseFunded}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault()
+                          skipNewExpenseFundedCancel.current = true
+                          commitNewExpenseFunded()
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault()
+                          cancelNewExpenseFunded()
+                        }
+                      }}
+                      className={cn(
+                        "w-full rounded-[2px] border border-slate-300 bg-white px-2 py-1 text-right text-[15px] font-semibold tabular-nums text-slate-900 outline-none [appearance:textfield] focus:border-[#0087D2] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                        amountInter.className,
+                      )}
+                    />
+                  ) : (
+                    <span
+                      className={cn(
+                        "block w-full text-right text-[15px] font-semibold tabular-nums text-slate-900",
+                        amountInter.className,
+                      )}
+                    >
+                      {fmtDollars(newExpenseFundedAmount)}
+                    </span>
+                  )}
+                  <span className="flex w-full items-center gap-0.5">
+                    {editingNewExpenseFunded ? (
+                      <>
+                        <button
+                          type="button"
+                          aria-label="Save budget"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={commitNewExpenseFunded}
+                          className="cursor-pointer p-0 font-sans text-[11px] font-semibold text-[#0087D2] hover:text-[#006BB3] hover:underline"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel budget edit"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={cancelNewExpenseFunded}
+                          className="shrink-0 cursor-pointer text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label="Edit budget"
+                        onClick={startNewExpenseFundedEdit}
+                        className="cursor-pointer p-0 text-[#0087D2] hover:text-[#006BB3]"
+                      >
+                        <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+                      </button>
+                    )}
+                  </span>
+                </div>
+                <div className={livingEditCols}>
+                  <span className="text-[13px] text-slate-600">Spent</span>
+                  <span
+                    className={cn(
+                      "block w-full text-right text-[13px] font-medium tabular-nums text-slate-500",
+                      amountInter.className,
+                    )}
+                  >
+                    {fmtDollars(0)}
+                  </span>
+                  <span />
+                </div>
+                <div className={livingEditCols}>
+                  <span className="text-[13px] text-slate-600">Available</span>
+                  <span
+                    className={cn(
+                      "block w-full text-right text-[13px] font-semibold tabular-nums text-emerald-700",
+                      amountInter.className,
+                    )}
+                  >
+                    {fmtDollars(newExpenseFundedAmount)}
+                  </span>
+                  <span />
+                </div>
+              </div>
+            </section>
+          </div>
+          <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-white px-4 py-3 font-sans">
             <button
               type="button"
               onClick={() => setNewExpenseOpen(false)}
-              className="cursor-pointer rounded-[2px] border border-slate-300 px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
+              className="cursor-pointer rounded-[2px] border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-stone-50"
             >
               Cancel
             </button>
@@ -2926,11 +3393,11 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
               type="button"
               onClick={saveNewExpense}
               disabled={!newExpenseName.trim()}
-              className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 font-sans text-xs font-semibold text-white hover:bg-[#006BB3] disabled:cursor-not-allowed disabled:opacity-50"
+              className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#006BB3] disabled:cursor-not-allowed disabled:opacity-40"
             >
               Save
             </button>
-          </DialogFooter>
+          </div>
         </DialogContent>
       </Dialog>
 
