@@ -10,7 +10,7 @@ import {
   type MonthLabel,
 } from "@/lib/budget-month"
 import { amountInter } from "@/lib/fonts"
-import { usePlannedStashSpending, type PlannedStashSpending } from "@/lib/planned-stash-spending"
+import { useLifeExtras, type PlannedExpense } from "@/lib/life-extras"
 import { SNAPSHOT_LIVING } from "@/lib/snapshot-demo-data"
 import { cn } from "@/lib/utils"
 
@@ -129,7 +129,7 @@ function fmtSignedStash(n: number) {
 function buildForecast(args: {
   recurringBills: RecurringBill[]
   livingFunds: LivingFund[]
-  stashSpending: PlannedStashSpending[]
+  plannedExpenses: PlannedExpense[]
   recurringIncome: RecurringIncome[]
   windfalls: PlannedWindfall[]
 }): ForecastMonth[] {
@@ -152,14 +152,14 @@ function buildForecast(args: {
     }
   }
 
-  for (const item of args.stashSpending) {
-    const m = item.monthIndex
-    if (item.applyTo === "timeline-bill") {
-      timelineBillsByMonth[m]! += item.amount
-    } else {
-      stashEventsByMonth[m]!.push({
-        label: `−$${item.amount.toLocaleString()} ${item.name}`,
-        amount: -item.amount,
+  for (const item of args.plannedExpenses) {
+    if (item.source.kind === "month") {
+      timelineBillsByMonth[item.source.monthIndex]! += item.plan
+    } else if (item.source.kind === "stash" && item.monthIndex !== null) {
+      const amount = item.done ? item.spent : item.plan
+      stashEventsByMonth[item.monthIndex]!.push({
+        label: `−$${amount.toLocaleString()} ${item.name}`,
+        amount: -amount,
       })
     }
   }
@@ -225,18 +225,18 @@ function buildForecast(args: {
  */
 export function YearForecastPanel({ budgetYear = DEFAULT_BUDGET_YEAR }: { budgetYear?: number }) {
   const [isArchiveOpen, setIsArchiveOpen] = useState(false)
-  const { stashSpending } = usePlannedStashSpending()
+  const { plannedExpenses } = useLifeExtras()
 
   const forecastMonths = useMemo(
     () =>
       buildForecast({
         recurringBills: DEMO_BILLS,
         livingFunds: DEMO_LIVING,
-        stashSpending,
+        plannedExpenses,
         recurringIncome: DEMO_INCOME,
         windfalls: DEMO_WINDFALLS,
       }),
-    [stashSpending],
+    [plannedExpenses],
   )
 
   const dec31Projection = forecastMonths[11]?.stashBalance ?? STARTING_STASH

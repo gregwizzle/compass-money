@@ -106,8 +106,10 @@ export function DashboardHeader() {
   const { title, icon: PageIcon } = resolveDashboardRoute(pathname)
   const isMyJourney =
     pathname === "/my-journey" || pathname.startsWith("/my-journey/")
-  /** Bills & Income and Captain's Chair own their page headers on the canvas. */
+  /** Roadmap and Captain's Chair own their page headers on the canvas. */
   const ownsCanvasHeader =
+    pathname === "/roadmap" ||
+    pathname.startsWith("/roadmap/") ||
     pathname === "/bills-and-income" ||
     pathname.startsWith("/bills-and-income/") ||
     pathname === "/captains-chair" ||

@@ -971,10 +971,10 @@ export function SnapshotWorkspace() {
                   </span>
                 </h2>
                 <Link
-                  href={`/bills-and-income?month=${selectedMonth}`}
+                  href={`/roadmap?month=${selectedMonth}`}
                   className="ml-auto inline-flex cursor-pointer items-center gap-1 text-[10px] font-semibold text-[#0087D2] underline-offset-2 hover:underline"
                 >
-                  <span>{monthLongNameFromLabel(selectedMonth)} Bills &amp; Income</span>
+                  <span>{DEFAULT_BUDGET_YEAR} Roadmap</span>
                   <Maximize2
                     className="h-3.5 w-3.5 shrink-0 stroke-[2] text-[#0087D2]"
                     aria-hidden

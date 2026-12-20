@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useMemo, useState, type ReactNode } from "react"
-import { HelpCircle, Map } from "lucide-react"
+import { Check, ChevronRight, HelpCircle, Map } from "lucide-react"
 import {
   Dialog,
   DialogContent,
@@ -15,21 +15,29 @@ import {
   monthLongNameFromLabel,
   type MonthLabel,
 } from "@/lib/budget-month"
-import { amountInter } from "@/lib/fonts"
+import { amountInter, myJourneyNav } from "@/lib/fonts"
 import { SNAPSHOT_LIVING } from "@/lib/snapshot-demo-data"
 import { SNAPSHOT_LIVING_GLYPH } from "@/lib/snapshot-living-glyphs"
-import { usePlannedStashSpending } from "@/lib/planned-stash-spending"
+import {
+  SAVINGS_POTS,
+  UNPLANNED_STASH_SPENT,
+  decodeSource,
+  encodeSource,
+  isMonthBill,
+  isMonthCategory,
+  isMonthSource,
+  savingsPotName,
+  useLifeExtras,
+  type LifeExtrasSource,
+  type PlannedExpense,
+} from "@/lib/life-extras"
 import { cn } from "@/lib/utils"
 
-type RoadmapTab = "my-bills" | "my-income"
+type RoadmapTab = "life-extras" | "recurring-budget"
+type LifeExtrasFilter = "all" | "stash-savings"
 
 function isClosedBudgetMonth(monthIndex: number) {
   return getMonthStripFlags(monthIndex, { budgetYear: DEFAULT_BUDGET_YEAR }).isArchived
-}
-
-function firstOpenBudgetMonth(): MonthLabel {
-  const index = MONTH_LABELS.findIndex((_, monthIndex) => !isClosedBudgetMonth(monthIndex))
-  return MONTH_LABELS[index === -1 ? 0 : index]!
 }
 
 type BillApplyTo = "timeline-bill" | "direct-stash"
@@ -69,15 +77,20 @@ type PlannedWindfall = {
   applyTo: IncomeApplyTo
 }
 
-type BlueprintKind = "bill" | "living" | "purchase" | "income" | "windfall"
+type BlueprintKind = "bill" | "living" | "planned" | "income" | "windfall"
+
+const LIFE_EXTRAS_FILTERS: { id: LifeExtrasFilter; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "stash-savings", label: "Stash & Savings" },
+]
 
 type FormSession =
   | { mode: "add"; kind: BlueprintKind }
   | { mode: "edit"; kind: BlueprintKind; id: string }
 
 const TABS: { id: RoadmapTab; label: string }[] = [
-  { id: "my-bills", label: "My Bills" },
-  { id: "my-income", label: "My Income" },
+  { id: "recurring-budget", label: "The Grind" },
+  { id: "life-extras", label: "Life & Extras" },
 ]
 
 const planInnerCardClass =
@@ -99,16 +112,16 @@ const BLUEPRINT_INFO: Record<
     title: "My Living Expenses",
     body: "Your monthly lifestyle allowances. These buckets are automatically funded at the start of every new Timeline month and carry forward year-to-year.",
   },
-  purchase: {
-    title: "Planned Spending",
-    body: "One-time expenses for 2026 only. Choose whether each one comes directly out of your Stash or hits a specific month's Timeline budget. These do not carry over into 2027.",
+  planned: {
+    title: "Planned Expenses",
+    body: "Everything outside your recurring budget for 2026, like a new oven, a car repair, or the holidays. Paid from Stash or Savings, it's a Plan you spend against and mark Done when finished. Paid from a month's budget, it becomes a one-time Bill in that month. These do not carry over into 2027.",
   },
   income: {
     title: "My Recurring Income",
     body: "Your predictable paychecks and payouts. Income collected during a month sits in your Income Dock and populates Starting Funds for the following month.",
   },
   windfall: {
-    title: "Planned Extra Cash",
+    title: "Extra Cash",
     body: "One-time expected inflows for 2026 only (like bonuses or tax refunds). Route them directly into your Stash or into next month's Starting Funds. These do not carry over into 2027.",
   },
 }
@@ -119,7 +132,7 @@ const FORM_TITLES: Record<
 > = {
   bill: { add: "New Bill", edit: "Edit Bill" },
   living: { add: "New Living Expense", edit: "Edit Living Expense" },
-  purchase: { add: "Planned Spending", edit: "Edit Spending" },
+  planned: { add: "New Planned Expense", edit: "Edit Planned Expense" },
   income: { add: "New Income", edit: "Edit Income" },
   windfall: { add: "Extra Cash", edit: "Edit Extra Cash" },
 }
@@ -260,6 +273,189 @@ function MonthBadge({ label }: { label: string }) {
     <span className="inline-flex rounded-md bg-amber-50 px-1.5 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-100/80">
       {label}
     </span>
+  )
+}
+
+const SOURCE_BADGE_CLASS =
+  "inline-flex rounded-[2px] border px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide"
+
+function SourceBadge({ source }: { source: LifeExtrasSource }) {
+  if (source.kind === "stash") {
+    return (
+      <span className={cn(SOURCE_BADGE_CLASS, "border-indigo-300 bg-indigo-50 text-indigo-800")}>
+        Stash
+      </span>
+    )
+  }
+  if (source.kind === "savings") {
+    const potName = savingsPotName(source.potId)
+    return (
+      <span
+        className={cn(SOURCE_BADGE_CLASS, "border-emerald-300 bg-emerald-50 text-emerald-800")}
+        title={potName}
+      >
+        Savings
+      </span>
+    )
+  }
+  return (
+    <span
+      className={cn(SOURCE_BADGE_CLASS, "border-amber-300 bg-amber-50 text-amber-800")}
+      title={`${monthLongNameFromLabel(MONTH_LABELS[source.monthIndex]!)} budget`}
+    >
+      {MONTH_LABELS[source.monthIndex]}
+    </span>
+  )
+}
+
+/** Done (Stash / Savings), Paid (month bill), or closed with its month (month category). */
+function isPlannedFinished(item: PlannedExpense) {
+  if (item.source.kind === "month") {
+    return isClosedBudgetMonth(item.source.monthIndex) || (isMonthBill(item) && item.done)
+  }
+  return item.done
+}
+
+/** Stash / Savings items close to or over plan get a stronger Mark done cue. */
+function isNearPlan(item: PlannedExpense) {
+  return item.plan > 0 && item.spent >= item.plan * 0.9
+}
+
+const WHEN_PILL_CLASS = "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ring-1 ring-inset"
+
+function PlannedWhen({ item }: { item: PlannedExpense }) {
+  const monthLabel = item.monthIndex === null ? null : MONTH_LABELS[item.monthIndex]
+  const dayText = item.day ? ` ${item.day}` : ""
+
+  if (isPlannedFinished(item)) {
+    const label = isMonthCategory(item) ? "Closed" : isMonthBill(item) ? "Paid" : "Done"
+    return (
+      <span className={cn(WHEN_PILL_CLASS, "bg-emerald-50 text-emerald-700 ring-emerald-100")}>
+        <Check className="h-3 w-3 stroke-[2.5]" aria-hidden />
+        {label}
+        {monthLabel ? <span className="font-medium text-emerald-600/80">· {monthLabel}</span> : null}
+      </span>
+    )
+  }
+  if (isMonthCategory(item)) {
+    return (
+      <span className={cn(WHEN_PILL_CLASS, "bg-slate-50 text-slate-600 ring-slate-200")}>
+        All of {monthLabel}
+      </span>
+    )
+  }
+  if (isMonthBill(item)) {
+    return (
+      <span className={cn(WHEN_PILL_CLASS, "bg-sky-50 text-sky-700 ring-sky-100")}>
+        Due {monthLabel}
+        {dayText}
+      </span>
+    )
+  }
+  if (item.monthIndex === null) {
+    return (
+      <span className={cn(WHEN_PILL_CLASS, "bg-slate-50 text-slate-500 ring-slate-200")}>
+        Anytime
+      </span>
+    )
+  }
+  if (isClosedBudgetMonth(item.monthIndex)) {
+    return (
+      <span
+        className={cn(WHEN_PILL_CLASS, "bg-amber-50 text-amber-800 ring-amber-100/80")}
+        title={`Expected ${monthLongNameFromLabel(MONTH_LABELS[item.monthIndex]!)}, not marked done yet`}
+      >
+        Still open
+      </span>
+    )
+  }
+  return (
+    <span className={cn(WHEN_PILL_CLASS, "bg-sky-50 text-sky-700 ring-sky-100")}>
+      Expected {monthLabel}
+      {dayText}
+    </span>
+  )
+}
+
+function PlannedExpenseRow({
+  item,
+  finished = false,
+  onOpen,
+  onToggleDone,
+}: {
+  item: PlannedExpense
+  finished?: boolean
+  onOpen: () => void
+  onToggleDone: () => void
+}) {
+  const over = item.spent > item.plan
+  const canMarkDone = item.source.kind !== "month"
+  const nearPlan = isNearPlan(item)
+  return (
+    <tr
+      tabIndex={0}
+      className={cn(ROW_INTERACTIVE_CLASS, finished && "opacity-70")}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault()
+          onOpen()
+        }
+      }}
+    >
+      <td className="max-w-[11rem] truncate py-2 pl-3 pr-2 text-[12px] font-medium text-slate-800">
+        {item.name}
+      </td>
+      <td className="whitespace-nowrap px-2 py-2">
+        <PlannedWhen item={item} />
+      </td>
+      <td className="whitespace-nowrap px-2 py-2 text-[12px]">
+        <SourceBadge source={item.source} />
+      </td>
+      <AmountCell className="px-2">{fmtDollars(item.plan)}</AmountCell>
+      <AmountCell className={cn("px-2", over ? "text-rose-600" : "font-semibold text-slate-600")}>
+        <span className="inline-flex items-center justify-end gap-1.5">
+          {over ? (
+            <span className="rounded-[2px] bg-rose-50 px-1 py-px font-sans text-[9px] font-bold uppercase tracking-wider text-rose-600 ring-1 ring-inset ring-rose-200">
+              Over
+            </span>
+          ) : null}
+          {fmtDollars(item.spent)}
+        </span>
+      </AmountCell>
+      <td className="whitespace-nowrap py-2 pl-1 pr-2 text-right">
+        {canMarkDone ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation()
+              onToggleDone()
+            }}
+            className={cn(
+              "cursor-pointer whitespace-nowrap rounded-sm px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide transition-colors",
+              finished
+                ? "text-slate-400 hover:text-slate-600"
+                : nearPlan
+                  ? "bg-[#0087D2]/10 text-[#0087D2] hover:bg-[#0087D2]/15"
+                  : "text-slate-400 hover:bg-slate-100 hover:text-slate-600",
+            )}
+          >
+            {finished ? "Reopen" : nearPlan ? "Mark done?" : "Mark done"}
+          </button>
+        ) : null}
+      </td>
+    </tr>
+  )
+}
+
+function EmptyPlanRow({ colSpan, children }: { colSpan: number; children: ReactNode }) {
+  return (
+    <tr>
+      <td colSpan={colSpan} className="px-3 py-4 text-center text-[12px] italic text-slate-400">
+        {children}
+      </td>
+    </tr>
   )
 }
 
@@ -471,7 +667,7 @@ function SectionCard({
         <button
           type="button"
           onClick={onAction}
-          className="cursor-pointer rounded-lg bg-[#0087D2]/10 px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wide text-[#0087D2] transition-colors hover:bg-[#0087D2]/15"
+          className="inline-flex shrink-0 cursor-pointer items-center font-sans text-[11px] font-semibold text-[#0087D2] underline-offset-2 hover:underline"
         >
           {actionLabel}
         </button>
@@ -484,9 +680,11 @@ function SectionCard({
 
 function PlanTable({
   children,
+  head,
   compact = false,
 }: {
   children: ReactNode
+  head?: ReactNode
   compact?: boolean
 }) {
   return (
@@ -498,6 +696,7 @@ function PlanTable({
           compact ? "min-w-0" : "min-w-[36rem]",
         )}
       >
+        {head ? <thead>{head}</thead> : null}
         <tbody>{children}</tbody>
       </table>
     </div>
@@ -505,10 +704,10 @@ function PlanTable({
 }
 
 /**
- * Bills & Income: timeless My Bills / My Income blueprints.
+ * Roadmap: The Grind (recurring budget) and Life & Extras blueprints for the budget year.
  */
 export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
-  const [activeTab, setActiveTab] = useState<RoadmapTab>("my-bills")
+  const [activeTab, setActiveTab] = useState<RoadmapTab>("recurring-budget")
   const [infoKind, setInfoKind] = useState<BlueprintKind | null>(null)
   const [formSession, setFormSession] = useState<FormSession | null>(null)
   const [confirmDelete, setConfirmDelete] = useState(false)
@@ -518,7 +717,10 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
   const [recurringBills, setRecurringBills] =
     useState<RecurringBill[]>(INITIAL_RECURRING_BILLS)
   const [livingFunds, setLivingFunds] = useState<LivingFund[]>(INITIAL_LIVING_FUNDS)
-  const { stashSpending, addStashSpending, updateStashSpending, removeStashSpending } = usePlannedStashSpending()
+  const { plannedExpenses, addPlannedExpense, updatePlannedExpense, removePlannedExpense } =
+    useLifeExtras()
+  const [lifeFilter, setLifeFilter] = useState<LifeExtrasFilter>("all")
+  const [finishedOpen, setFinishedOpen] = useState(false)
   const [recurringIncome, setRecurringIncome] =
     useState<RecurringIncome[]>(INITIAL_RECURRING_INCOME)
   const [windfalls, setWindfalls] = useState<PlannedWindfall[]>(INITIAL_WINDFALLS)
@@ -532,6 +734,9 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     useState<BillApplyTo>("timeline-bill")
   const [draftIncomeApplyTo, setDraftIncomeApplyTo] =
     useState<IncomeApplyTo>("starting-funds")
+  const [draftSource, setDraftSource] = useState("stash")
+  /** "" = anytime. */
+  const [draftExpected, setDraftExpected] = useState<"" | MonthLabel>("")
 
   const sortedBills = useMemo(
     () => sortRecurringByWhen(recurringBills),
@@ -541,23 +746,31 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     () => sortRecurringByWhen(recurringIncome),
     [recurringIncome],
   )
-  const sortedStashSpending = useMemo(
-    () =>
-      [...stashSpending].sort((a, b) =>
-        a.monthIndex !== b.monthIndex
-          ? a.monthIndex - b.monthIndex
-          : a.day - b.day,
-      ),
-    [stashSpending],
-  )
+  const showMonthItems = lifeFilter === "all"
+  const { openPlanned, finishedPlanned } = useMemo(() => {
+    const visible = plannedExpenses
+      .filter((item) => showMonthItems || !isMonthSource(item.source))
+      .sort((a, b) => {
+        const aMonth = a.monthIndex ?? 12
+        const bMonth = b.monthIndex ?? 12
+        if (aMonth !== bMonth) return aMonth - bMonth
+        return (a.day ?? 0) - (b.day ?? 0)
+      })
+    return {
+      openPlanned: visible.filter((item) => !isPlannedFinished(item)),
+      finishedPlanned: visible.filter(isPlannedFinished),
+    }
+  }, [plannedExpenses, showMonthItems])
   const sortedWindfalls = useMemo(
     () =>
-      [...windfalls].sort((a, b) =>
-        a.monthIndex !== b.monthIndex
-          ? a.monthIndex - b.monthIndex
-          : a.day - b.day,
-      ),
-    [windfalls],
+      windfalls
+        .filter((item) => showMonthItems || item.applyTo === "direct-stash")
+        .sort((a, b) =>
+          a.monthIndex !== b.monthIndex
+            ? a.monthIndex - b.monthIndex
+            : a.day - b.day,
+        ),
+    [windfalls, showMonthItems],
   )
 
   const draftSnapshot = useMemo(
@@ -570,6 +783,8 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
         draftEveryMonth,
         draftBillApplyTo,
         draftIncomeApplyTo,
+        draftSource,
+        draftExpected,
       }),
     [
       draftName,
@@ -579,6 +794,8 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
       draftEveryMonth,
       draftBillApplyTo,
       draftIncomeApplyTo,
+      draftSource,
+      draftExpected,
     ],
   )
 
@@ -590,11 +807,13 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
   const resetDraftDefaults = (kind: BlueprintKind) => {
     setDraftName("")
     setDraftAmount("")
-    setDraftDay("1")
-    setDraftMonth(kind === "purchase" ? firstOpenBudgetMonth() : "Jan")
+    setDraftDay(kind === "planned" ? "" : "1")
+    setDraftMonth("Jan")
     setDraftEveryMonth(kind === "bill" || kind === "income")
-    setDraftBillApplyTo(kind === "purchase" ? "direct-stash" : "timeline-bill")
+    setDraftBillApplyTo("timeline-bill")
     setDraftIncomeApplyTo(kind === "windfall" ? "direct-stash" : "starting-funds")
+    setDraftSource("stash")
+    setDraftExpected("")
   }
 
   const closeForm = () => {
@@ -635,14 +854,14 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
       setDraftAmount(String(item.amount))
       return true
     }
-    if (kind === "purchase") {
-      const item = stashSpending.find((b) => b.id === id)
+    if (kind === "planned") {
+      const item = plannedExpenses.find((b) => b.id === id)
       if (!item) return false
       setDraftName(item.name)
-      setDraftAmount(String(item.amount))
-      setDraftDay(String(item.day))
-      setDraftMonth(MONTH_LABELS[item.monthIndex]!)
-      setDraftBillApplyTo(item.applyTo)
+      setDraftAmount(String(item.plan))
+      setDraftDay(item.day ? String(item.day) : "")
+      setDraftExpected(item.monthIndex === null ? "" : MONTH_LABELS[item.monthIndex]!)
+      setDraftSource(encodeSource(item.source))
       return true
     }
     if (kind === "income") {
@@ -694,6 +913,11 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     return Math.min(31, Math.max(1, Number.isFinite(n) ? n : 1))
   }
 
+  const parseOptionalDay = () => {
+    if (!draftDay.trim()) return null
+    return parseDay()
+  }
+
   const handleSaveForm = () => {
     if (!formSession) return
     const name = draftName.trim()
@@ -703,10 +927,25 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
     const monthIndex = MONTH_LABELS.indexOf(draftMonth)
     const m = monthIndex < 0 ? 0 : monthIndex
     const { kind, mode } = formSession
-    if (kind === "purchase" && isClosedBudgetMonth(m)) {
-      const original =
-        mode === "edit" ? stashSpending.find((item) => item.id === formSession.id) : undefined
-      if (!original || original.monthIndex !== m) return
+    if (lifeMonthBlocked) return
+
+    if (kind === "planned") {
+      const source = decodeSource(draftSource)
+      const onMonth = isMonthSource(source)
+      const expectedIndex = draftExpected ? MONTH_LABELS.indexOf(draftExpected) : -1
+      const payload = {
+        name,
+        plan: amount,
+        source,
+        monthIndex: onMonth ? source.monthIndex : expectedIndex >= 0 ? expectedIndex : null,
+        day: onMonth && draftMonthKind === "category" ? null : parseOptionalDay(),
+        monthKind: onMonth ? draftMonthKind : undefined,
+      }
+      if (mode === "add") addPlannedExpense({ ...payload, spent: 0, done: false })
+      else if (isEditDirty) updatePlannedExpense(formSession.id, payload)
+      else return
+      closeForm()
+      return
     }
 
     if (mode === "add") {
@@ -725,8 +964,6 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
         ])
       } else if (kind === "living") {
         setLivingFunds((prev) => [...prev, { id, name, amount }])
-      } else if (kind === "purchase") {
-        addStashSpending({ name, amount, monthIndex: m, day, applyTo: draftBillApplyTo })
       } else if (kind === "income") {
         setRecurringIncome((prev) => [
           ...prev,
@@ -780,14 +1017,6 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
           item.id === id ? { ...item, name, amount } : item,
         ),
       )
-    } else if (kind === "purchase") {
-      updateStashSpending(id, {
-        name,
-        amount,
-        monthIndex: m,
-        day,
-        applyTo: draftBillApplyTo,
-      })
     } else if (kind === "income") {
       setRecurringIncome((prev) =>
         prev.map((item) =>
@@ -829,8 +1058,8 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
       setRecurringBills((prev) => prev.filter((item) => item.id !== id))
     } else if (kind === "living") {
       setLivingFunds((prev) => prev.filter((item) => item.id !== id))
-    } else if (kind === "purchase") {
-      removeStashSpending(id)
+    } else if (kind === "planned") {
+      removePlannedExpense(id)
     } else if (kind === "income") {
       setRecurringIncome((prev) => prev.filter((item) => item.id !== id))
     } else {
@@ -845,20 +1074,56 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
       : FORM_TITLES[formKind].add
     : ""
 
-  const purchaseMonthBlocked =
-    formKind === "purchase" &&
-    isClosedBudgetMonth(MONTH_LABELS.indexOf(draftMonth)) &&
-    !(
-      formSession?.mode === "edit" &&
-      stashSpending.find((item) => item.id === formSession.id)?.monthIndex ===
-        MONTH_LABELS.indexOf(draftMonth)
+  const isLifeKind = formKind === "planned"
+  const draftSourceParsed = decodeSource(draftSource)
+  const draftSourceIsMonth = isMonthSource(draftSourceParsed)
+  const originalPlanned =
+    formSession?.mode === "edit" && formKind === "planned"
+      ? plannedExpenses.find((item) => item.id === formSession.id)
+      : undefined
+  const originalSourceValue = originalPlanned ? encodeSource(originalPlanned.source) : null
+  /** Month items keep their kind; anything newly moved onto a month becomes a one-time Bill. */
+  const draftMonthKind: "bill" | "category" =
+    originalPlanned && isMonthCategory(originalPlanned) && draftSourceIsMonth
+      ? "category"
+      : "bill"
+  const draftMonthName = draftSourceIsMonth
+    ? monthLongNameFromLabel(MONTH_LABELS[draftSourceParsed.monthIndex]!)
+    : ""
+
+  /** Closed months can't take new plans; an item already there may stay put. */
+  const lifeMonthBlocked = (() => {
+    if (!isLifeKind) return false
+    if (draftSourceIsMonth) {
+      return (
+        isClosedBudgetMonth(draftSourceParsed.monthIndex) &&
+        originalSourceValue !== draftSource
+      )
+    }
+    if (!draftExpected) return false
+    const expectedIndex = MONTH_LABELS.indexOf(draftExpected)
+    return (
+      isClosedBudgetMonth(expectedIndex) && originalPlanned?.monthIndex !== expectedIndex
     )
+  })()
+
+  const selectDraftSource = (value: string) => {
+    setDraftSource(value)
+    const next = decodeSource(value)
+    if (isMonthSource(next)) setDraftExpected(MONTH_LABELS[next.monthIndex]!)
+  }
+
+  const togglePlannedDone = (item: PlannedExpense) => {
+    updatePlannedExpense(item.id, { done: !item.done })
+  }
 
   const canSaveAdd =
     formSession?.mode === "add" &&
     draftName.trim().length > 0 &&
     parseAmount() > 0 &&
-    !purchaseMonthBlocked
+    !lifeMonthBlocked
+
+  const canSaveEdit = isEditDirty && !lifeMonthBlocked
 
 
   return (
@@ -870,13 +1135,13 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
             className="flex min-w-0 items-center gap-2.5 font-sans text-2xl font-semibold leading-[1.15] tracking-[-0.02em] text-slate-600"
           >
             <Map className="h-7 w-7 shrink-0 stroke-[1.5] text-[#0087D2]" aria-hidden />
-            <span className="min-w-0 truncate">Bills &amp; Income</span>
+            <span className="min-w-0 truncate">{DEFAULT_BUDGET_YEAR} Roadmap</span>
           </h1>
 
           <div
             className="mt-3 flex items-end gap-1 border-b border-[#0087D2]"
             role="tablist"
-            aria-label="Bills and Income sections"
+            aria-label="Roadmap sections"
           >
             {TABS.map((tab) => {
               const isActive = activeTab === tab.id
@@ -902,7 +1167,175 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
         </header>
 
         <div className="relative z-10 min-w-0 space-y-4">
-          {activeTab === "my-bills" ? (
+          {activeTab === "life-extras" ? (
+            <div className="flex min-w-0 flex-col gap-3">
+              <div className="flex min-w-0 items-center justify-end gap-4">
+                <div
+                  className="inline-flex shrink-0 rounded-lg border border-slate-200 bg-white p-0.5"
+                  role="radiogroup"
+                  aria-label="Show items"
+                >
+                  {LIFE_EXTRAS_FILTERS.map((filter) => {
+                    const isActive = lifeFilter === filter.id
+                    return (
+                      <button
+                        key={filter.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isActive}
+                        onClick={() => setLifeFilter(filter.id)}
+                        className={cn(
+                          "cursor-pointer rounded-md px-2.5 py-1 text-[12px] font-medium",
+                          isActive
+                            ? "bg-[#0087D2] font-semibold text-white shadow-sm"
+                            : "text-slate-500 hover:text-slate-700",
+                        )}
+                      >
+                        {filter.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+            <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)] lg:items-start">
+              <SectionCard
+                title="Planned Expenses"
+                actionLabel="+ Planned Expense"
+                onAction={() => openAddModal("planned")}
+                onInfo={() => setInfoKind("planned")}
+                infoLabel="About Planned Expenses"
+                footer={
+                  <div className="flex items-baseline justify-between gap-3 text-[12px]">
+                    <span className="text-slate-500">
+                      <span className="font-medium text-slate-600">Unplanned Stash spending</span>
+                      {" · "}swipes assigned straight to Stash
+                    </span>
+                    <span
+                      className={`whitespace-nowrap font-bold tabular-nums text-slate-800 ${amountInter.className}`}
+                    >
+                      {fmtDollars(UNPLANNED_STASH_SPENT)}
+                    </span>
+                  </div>
+                }
+              >
+                <PlanTable
+                  compact
+                  head={
+                    <tr className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      <th className="px-3 pb-1 pt-2 font-semibold" colSpan={3}>
+                        <span className="sr-only">Planned expense</span>
+                      </th>
+                      <th className="px-2 pb-1 pt-2 text-right font-semibold">Plan</th>
+                      <th className="px-2 pb-1 pt-2 text-right font-semibold">Spent</th>
+                      <th className="px-1 pb-1 pt-2">
+                        <span className="sr-only">Actions</span>
+                      </th>
+                    </tr>
+                  }
+                >
+                  {openPlanned.length === 0 && finishedPlanned.length === 0 ? (
+                    <EmptyPlanRow colSpan={6}>No planned expenses yet.</EmptyPlanRow>
+                  ) : null}
+                  {openPlanned.map((item) => (
+                    <PlannedExpenseRow
+                      key={item.id}
+                      item={item}
+                      onOpen={() => openEditModal("planned", item.id)}
+                      onToggleDone={() => togglePlannedDone(item)}
+                    />
+                  ))}
+                  {finishedPlanned.length > 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-0 py-0">
+                        <button
+                          type="button"
+                          onClick={() => setFinishedOpen((open) => !open)}
+                          aria-expanded={finishedOpen}
+                          className="flex w-full cursor-pointer items-center gap-1.5 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-400 transition-colors hover:text-slate-600"
+                        >
+                          <ChevronRight
+                            className={cn(
+                              "h-3.5 w-3.5 stroke-[2] transition-transform",
+                              finishedOpen && "rotate-90",
+                            )}
+                            aria-hidden
+                          />
+                          Done ({finishedPlanned.length})
+                        </button>
+                      </td>
+                    </tr>
+                  ) : null}
+                  {finishedOpen
+                    ? finishedPlanned.map((item) => (
+                        <PlannedExpenseRow
+                          key={item.id}
+                          item={item}
+                          finished
+                          onOpen={() => openEditModal("planned", item.id)}
+                          onToggleDone={() => togglePlannedDone(item)}
+                        />
+                      ))
+                    : null}
+                </PlanTable>
+              </SectionCard>
+
+              <div className="flex min-w-0 flex-col gap-4">
+              <SectionCard
+                title="Extra Cash"
+                actionLabel="+ Extra Cash"
+                onAction={() => openAddModal("windfall")}
+                onInfo={() => setInfoKind("windfall")}
+                infoLabel="About Extra Cash"
+              >
+                <PlanTable compact>
+                  {sortedWindfalls.length === 0 ? (
+                    <EmptyPlanRow colSpan={4}>No extra cash planned.</EmptyPlanRow>
+                  ) : null}
+                  {sortedWindfalls.map((item) => (
+                    <tr
+                      key={item.id}
+                      tabIndex={0}
+                      className={ROW_INTERACTIVE_CLASS}
+                      onClick={() => openEditModal("windfall", item.id)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault()
+                          openEditModal("windfall", item.id)
+                        }
+                      }}
+                    >
+                      <td className="max-w-[14rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
+                        {item.name}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-[12px] text-slate-600">
+                        {formatWhenOneOff(item.monthIndex, item.day)}
+                      </td>
+                      <td className="whitespace-nowrap px-3 py-2 text-[12px]">
+                        <ApplyToBadge
+                          label={
+                            item.applyTo === "starting-funds"
+                              ? "Starting Funds"
+                              : "Direct Stash"
+                          }
+                          tone={
+                            item.applyTo === "starting-funds" ? "sky" : "emerald"
+                          }
+                        />
+                      </td>
+                      <AmountCell className="text-emerald-700">
+                        +{fmtDollars(item.amount)}
+                      </AmountCell>
+                    </tr>
+                  ))}
+                </PlanTable>
+              </SectionCard>
+              </div>
+            </div>
+            </div>
+          ) : null}
+
+          {activeTab === "recurring-budget" ? (
             <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)] lg:items-start">
               <SectionCard
                 title="My Recurring Bills"
@@ -1035,229 +1468,142 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                 </SectionCard>
 
                 <SectionCard
-                  title="Planned Spending"
-                  actionLabel="+ Planned Spending"
-                  onAction={() => openAddModal("purchase")}
-                  onInfo={() => setInfoKind("purchase")}
-                  infoLabel="About Planned Spending"
-                >
-                  <PlanTable compact>
-                    {sortedStashSpending.map((item) => (
-                      <tr
-                        key={item.id}
-                        tabIndex={0}
-                        className={ROW_INTERACTIVE_CLASS}
-                        onClick={() => openEditModal("purchase", item.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault()
-                            openEditModal("purchase", item.id)
-                          }
-                        }}
-                      >
-                        <td className="max-w-[10rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
-                          {item.name}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[12px] text-slate-600">
-                          {formatWhenOneOff(item.monthIndex, item.day)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[12px]">
-                          {item.applyTo === "direct-stash" ? (
-                            <span className="inline-flex rounded-[2px] border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide text-indigo-800">
-                              Stash
-                            </span>
-                          ) : (
-                            <ApplyToBadge label="Timeline (Bills)" tone="sky" />
-                          )}
-                        </td>
-                        <AmountCell>{fmtDollars(item.amount)}</AmountCell>
-                      </tr>
-                    ))}
-                  </PlanTable>
-                </SectionCard>
-              </div>
-            </div>
-          ) : null}
-
-          {activeTab === "my-income" ? (
-            <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.38fr)_minmax(0,1fr)] lg:items-start">
-              <SectionCard
-                title="My Recurring Income"
-                actionLabel="+ New Income"
-                onAction={() => openAddModal("income")}
-                onInfo={() => setInfoKind("income")}
-                infoLabel="About My Recurring Income"
-                footer={
-                  <p className="text-[11.5px] leading-relaxed text-slate-500">
-                    Monthly / timeline income collected in a given month populates{" "}
-                    <span className="font-medium text-slate-600">Starting Funds</span>{" "}
-                    for the following month on the Forecast tab.
-                  </p>
-                }
-              >
-                <PlanTable>
-                  {(() => {
-                    const { monthly, occasional, monthlyTotal, occasionalAnnual } =
-                      partitionRecurring(sortedIncome)
-                    return (
-                      <>
-                        {monthly.map((item) => (
-                          <tr
-                            key={item.id}
-                            tabIndex={0}
-                            className={ROW_INTERACTIVE_CLASS}
-                            onClick={() => openEditModal("income", item.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault()
-                                openEditModal("income", item.id)
-                              }
-                            }}
-                          >
-                            <td className="max-w-[14rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
-                              {item.name}
-                            </td>
-                            <td className="px-3 py-2">
-                              <WhenRecurringCell
-                                day={item.day}
-                                months={item.months}
-                              />
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[12px]">
-                              <ApplyToBadge
-                                label={
-                                  item.applyTo === "starting-funds"
-                                    ? "Starting Funds"
-                                    : "Direct Stash"
-                                }
-                                tone={
-                                  item.applyTo === "starting-funds"
-                                    ? "sky"
-                                    : "emerald"
-                                }
-                              />
-                            </td>
-                            <AmountCell className="text-emerald-700">
-                              +{fmtDollars(item.amount)}
-                            </AmountCell>
-                          </tr>
-                        ))}
-                        {monthly.length > 0 ? (
-                          <RecurringGroupSubtotal
-                            kind="monthly"
-                            label="Monthly Income Total"
-                            total={monthlyTotal}
-                            colSpan={4}
-                          />
-                        ) : null}
-                        {occasional.map((item) => (
-                          <tr
-                            key={item.id}
-                            tabIndex={0}
-                            className={ROW_INTERACTIVE_CLASS}
-                            onClick={() => openEditModal("income", item.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" || e.key === " ") {
-                                e.preventDefault()
-                                openEditModal("income", item.id)
-                              }
-                            }}
-                          >
-                            <td className="max-w-[14rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
-                              {item.name}
-                            </td>
-                            <td className="px-3 py-2">
-                              <WhenRecurringCell
-                                day={item.day}
-                                months={item.months}
-                              />
-                            </td>
-                            <td className="whitespace-nowrap px-3 py-2 text-[12px]">
-                              <ApplyToBadge
-                                label={
-                                  item.applyTo === "starting-funds"
-                                    ? "Starting Funds"
-                                    : "Direct Stash"
-                                }
-                                tone={
-                                  item.applyTo === "starting-funds"
-                                    ? "sky"
-                                    : "emerald"
-                                }
-                              />
-                            </td>
-                            <AmountCell className="text-emerald-700">
-                              +{fmtDollars(item.amount)}
-                            </AmountCell>
-                          </tr>
-                        ))}
-                        {occasional.length > 0 ? (
-                          <RecurringGroupSubtotal
-                            kind="occasional"
-                            label="Occasional Income Total"
-                            total={occasionalAnnual}
-                            colSpan={4}
-                          />
-                        ) : null}
-                      </>
-                    )
-                  })()}
-                </PlanTable>
-              </SectionCard>
-
-              <div className="flex min-w-0 flex-col gap-4">
-                <SectionCard
-                  title="Planned Extra Cash"
-                  actionLabel="+ Extra Cash"
-                  onAction={() => openAddModal("windfall")}
-                  onInfo={() => setInfoKind("windfall")}
-                  infoLabel="About Planned Extra Cash"
+                  title="My Recurring Income"
+                  actionLabel="+ New Income"
+                  onAction={() => openAddModal("income")}
+                  onInfo={() => setInfoKind("income")}
+                  infoLabel="About My Recurring Income"
+                  footer={
+                    <p className="text-[11.5px] leading-relaxed text-slate-500">
+                      Monthly / timeline income collected in a given month populates{" "}
+                      <span className="font-medium text-slate-600">Starting Funds</span>{" "}
+                      for the following month on the Forecast tab.
+                    </p>
+                  }
                 >
                   <PlanTable>
-                    {sortedWindfalls.map((item) => (
-                      <tr
-                        key={item.id}
-                        tabIndex={0}
-                        className={ROW_INTERACTIVE_CLASS}
-                        onClick={() => openEditModal("windfall", item.id)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault()
-                            openEditModal("windfall", item.id)
-                          }
-                        }}
-                      >
-                        <td className="max-w-[14rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
-                          {item.name}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[12px] text-slate-600">
-                          {formatWhenOneOff(item.monthIndex, item.day)}
-                        </td>
-                        <td className="whitespace-nowrap px-3 py-2 text-[12px]">
-                          <ApplyToBadge
-                            label={
-                              item.applyTo === "starting-funds"
-                                ? "Starting Funds"
-                                : "Direct Stash"
-                            }
-                            tone={
-                              item.applyTo === "starting-funds"
-                                ? "sky"
-                                : "emerald"
-                            }
-                          />
-                        </td>
-                        <AmountCell className="text-emerald-700">
-                          +{fmtDollars(item.amount)}
-                        </AmountCell>
-                      </tr>
-                    ))}
+                    {(() => {
+                      const { monthly, occasional, monthlyTotal, occasionalAnnual } =
+                        partitionRecurring(sortedIncome)
+                      return (
+                        <>
+                          {monthly.map((item) => (
+                            <tr
+                              key={item.id}
+                              tabIndex={0}
+                              className={ROW_INTERACTIVE_CLASS}
+                              onClick={() => openEditModal("income", item.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault()
+                                  openEditModal("income", item.id)
+                                }
+                              }}
+                            >
+                              <td className="max-w-[14rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
+                                {item.name}
+                              </td>
+                              <td className="px-3 py-2">
+                                <WhenRecurringCell
+                                  day={item.day}
+                                  months={item.months}
+                                />
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[12px]">
+                                <ApplyToBadge
+                                  label={
+                                    item.applyTo === "starting-funds"
+                                      ? "Starting Funds"
+                                      : "Direct Stash"
+                                  }
+                                  tone={
+                                    item.applyTo === "starting-funds"
+                                      ? "sky"
+                                      : "emerald"
+                                  }
+                                />
+                              </td>
+                              <AmountCell className="text-emerald-700">
+                                +{fmtDollars(item.amount)}
+                              </AmountCell>
+                            </tr>
+                          ))}
+                          {monthly.length > 0 ? (
+                            <RecurringGroupSubtotal
+                              kind="monthly"
+                              label="Monthly Income Total"
+                              total={monthlyTotal}
+                              colSpan={4}
+                            />
+                          ) : null}
+                          {occasional.map((item) => (
+                            <tr
+                              key={item.id}
+                              tabIndex={0}
+                              className={ROW_INTERACTIVE_CLASS}
+                              onClick={() => openEditModal("income", item.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault()
+                                  openEditModal("income", item.id)
+                                }
+                              }}
+                            >
+                              <td className="max-w-[14rem] truncate px-3 py-2 text-[12px] font-medium text-slate-800">
+                                {item.name}
+                              </td>
+                              <td className="px-3 py-2">
+                                <WhenRecurringCell
+                                  day={item.day}
+                                  months={item.months}
+                                />
+                              </td>
+                              <td className="whitespace-nowrap px-3 py-2 text-[12px]">
+                                <ApplyToBadge
+                                  label={
+                                    item.applyTo === "starting-funds"
+                                      ? "Starting Funds"
+                                      : "Direct Stash"
+                                  }
+                                  tone={
+                                    item.applyTo === "starting-funds"
+                                      ? "sky"
+                                      : "emerald"
+                                  }
+                                />
+                              </td>
+                              <AmountCell className="text-emerald-700">
+                                +{fmtDollars(item.amount)}
+                              </AmountCell>
+                            </tr>
+                          ))}
+                          {occasional.length > 0 ? (
+                            <RecurringGroupSubtotal
+                              kind="occasional"
+                              label="Occasional Income Total"
+                              total={occasionalAnnual}
+                              colSpan={4}
+                            />
+                          ) : null}
+                        </>
+                      )
+                    })()}
                   </PlanTable>
                 </SectionCard>
               </div>
             </div>
           ) : null}
 
+          <p
+            className={cn(
+              "pt-2 text-center text-xl font-semibold italic text-orange-700/90",
+              myJourneyNav.className,
+            )}
+          >
+            {activeTab === "recurring-budget"
+              ? "Tune the engine. Let it hum."
+              : "Because life isn\u2019t just bills."}
+          </p>
         </div>
       </div>
 
@@ -1302,8 +1648,11 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                     Are you sure?
                   </p>
                   <p className="mt-2 text-[13px] leading-relaxed text-slate-600">
-                    Deleting this blueprint item will remove it from future months,
-                    but will not affect any past or closed months on your Timeline.
+                    {isLifeKind
+                      ? draftSourceIsMonth
+                        ? `Deleting removes this item from your ${DEFAULT_BUDGET_YEAR} plan and from ${draftMonthName} on Captain's Chair.`
+                        : `Deleting removes this item from your ${DEFAULT_BUDGET_YEAR} plan.`
+                      : "Deleting this blueprint item will remove it from future months, but will not affect any past or closed months on your Timeline."}
                   </p>
                   <div className="mt-4 flex justify-end gap-1.5">
                     <button
@@ -1340,7 +1689,9 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
 
                       <div className="grid grid-cols-[minmax(5rem,7rem)_1fr] items-center gap-4">
                         <label className="text-right text-[12px] font-medium text-slate-500">
-                          Amount
+                          {isLifeKind && !(draftSourceIsMonth && draftMonthKind === "bill")
+                            ? "Plan"
+                            : "Amount"}
                         </label>
                         <input
                           value={draftAmount}
@@ -1416,21 +1767,74 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                         </div>
                       ) : null}
 
-                      {formKind === "purchase" || formKind === "windfall" ? (
+                      {isLifeKind ? (
+                        <div className="grid grid-cols-[minmax(5rem,7rem)_1fr] items-start gap-4">
+                          <span className="pt-2 text-right text-[12px] font-medium text-slate-500">
+                            Pay From
+                          </span>
+                          <div className="min-w-0 space-y-1.5">
+                            <select
+                              value={draftSource}
+                              onChange={(e) => selectDraftSource(e.target.value)}
+                              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#0087D2] focus:ring-1 focus:ring-[#0087D2]"
+                            >
+                              <option value="stash">Stash</option>
+                              <optgroup label="Savings">
+                                {SAVINGS_POTS.map((pot) => (
+                                  <option key={pot.id} value={`savings:${pot.id}`}>
+                                    {pot.name}
+                                  </option>
+                                ))}
+                              </optgroup>
+                              <optgroup label="A month's budget">
+                                {MONTH_LABELS.map((m, monthIndex) => {
+                                  const value = `month:${monthIndex}`
+                                  const closed =
+                                    isClosedBudgetMonth(monthIndex) && originalSourceValue !== value
+                                  return (
+                                    <option
+                                      key={m}
+                                      value={value}
+                                      disabled={closed}
+                                      className={closed ? "text-slate-400" : undefined}
+                                    >
+                                      {monthLongNameFromLabel(m)}
+                                      {closed ? " (closed)" : ""}
+                                    </option>
+                                  )
+                                })}
+                              </optgroup>
+                            </select>
+                            {draftSourceIsMonth ? (
+                              <p className="text-[11.5px] leading-snug text-slate-500">
+                                {draftMonthKind === "bill"
+                                  ? `Shows up as a one-time Bill in ${draftMonthName} on Captain's Chair.`
+                                  : `A Living Expense for ${draftMonthName} only on Captain's Chair. Closes with the month.`}
+                              </p>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {isLifeKind && !(draftSourceIsMonth && draftMonthKind === "category") ? (
                         <div className="grid grid-cols-[minmax(5rem,7rem)_1fr] items-center gap-4">
                           <span className="text-right text-[12px] font-medium text-slate-500">
-                            Date
+                            {draftSourceIsMonth ? "Due" : "Expected"}
                           </span>
                           <div className="grid min-w-0 grid-cols-2 gap-2">
                             <select
-                              value={draftMonth}
+                              value={draftExpected}
                               onChange={(e) =>
-                                setDraftMonth(e.target.value as MonthLabel)
+                                setDraftExpected(e.target.value as "" | MonthLabel)
                               }
-                              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-[13px] text-slate-800 outline-none"
+                              disabled={draftSourceIsMonth}
+                              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-[13px] text-slate-800 outline-none disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500"
                             >
+                              <option value="">Anytime</option>
                               {MONTH_LABELS.map((m, monthIndex) => {
-                                const closed = formKind === "purchase" && isClosedBudgetMonth(monthIndex)
+                                const closed =
+                                  isClosedBudgetMonth(monthIndex) &&
+                                  originalPlanned?.monthIndex !== monthIndex
                                 return (
                                   <option
                                     key={m}
@@ -1452,13 +1856,47 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                               }
                               inputMode="numeric"
                               className={`h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-[13px] tabular-nums text-slate-800 outline-none ${amountInter.className}`}
+                              placeholder="Day (optional)"
+                            />
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {formKind === "windfall" ? (
+                        <div className="grid grid-cols-[minmax(5rem,7rem)_1fr] items-center gap-4">
+                          <span className="text-right text-[12px] font-medium text-slate-500">
+                            Date
+                          </span>
+                          <div className="grid min-w-0 grid-cols-2 gap-2">
+                            <select
+                              value={draftMonth}
+                              onChange={(e) =>
+                                setDraftMonth(e.target.value as MonthLabel)
+                              }
+                              className="h-9 w-full rounded-md border border-slate-200 bg-white px-2 text-[13px] text-slate-800 outline-none"
+                            >
+                              {MONTH_LABELS.map((m) => (
+                                <option key={m} value={m}>
+                                  {monthLongNameFromLabel(m)}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              value={draftDay}
+                              onChange={(e) =>
+                                setDraftDay(
+                                  e.target.value.replace(/[^\d]/g, "").slice(0, 2),
+                                )
+                              }
+                              inputMode="numeric"
+                              className={`h-9 w-full rounded-md border border-slate-200 bg-white px-3 text-[13px] tabular-nums text-slate-800 outline-none ${amountInter.className}`}
                               placeholder="Day"
                             />
                           </div>
                         </div>
                       ) : null}
 
-                      {formKind === "bill" || formKind === "purchase" ? (
+                      {formKind === "bill" ? (
                         <div className="grid grid-cols-[minmax(5rem,7rem)_1fr] items-center gap-4">
                           <span className="text-right text-[12px] font-medium text-slate-500">
                             Apply To
@@ -1522,13 +1960,27 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
 
                   <div className="flex shrink-0 items-center justify-between gap-1.5 border-t border-slate-200 pt-3">
                     {formSession.mode === "edit" ? (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDelete(true)}
-                        className="cursor-pointer rounded-sm bg-rose-600 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-white shadow-sm hover:bg-rose-700"
-                      >
-                        Delete
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDelete(true)}
+                          className="cursor-pointer rounded-sm bg-rose-600 px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-white shadow-sm hover:bg-rose-700"
+                        >
+                          Delete
+                        </button>
+                        {originalPlanned && originalPlanned.source.kind !== "month" ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              togglePlannedDone(originalPlanned)
+                              closeForm()
+                            }}
+                            className="cursor-pointer rounded-sm border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold uppercase tracking-wide text-slate-600 hover:bg-slate-50"
+                          >
+                            {originalPlanned.done ? "Reopen" : "Mark Done"}
+                          </button>
+                        ) : null}
+                      </div>
                     ) : (
                       <span />
                     )}
@@ -1544,13 +1996,13 @@ export function RoadmapWorkspace(_props: RoadmapWorkspaceProps) {
                         type="button"
                         onClick={handleSaveForm}
                         disabled={
-                          formSession.mode === "edit" ? !isEditDirty : !canSaveAdd
+                          formSession.mode === "edit" ? !canSaveEdit : !canSaveAdd
                         }
                         className={cn(
                           "rounded-sm px-2 py-1 text-[10px] font-semibold uppercase tracking-wide shadow-sm",
                           (
                             formSession.mode === "edit"
-                              ? isEditDirty
+                              ? canSaveEdit
                               : canSaveAdd
                           )
                             ? "cursor-pointer bg-[#0087D2] text-white hover:bg-[#006BB3]"

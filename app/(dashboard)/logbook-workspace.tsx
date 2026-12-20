@@ -18,6 +18,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import { PlannedExpenseDialog } from "@/components/planned-expense-dialog"
 import { YearForecastPanel } from "@/components/year-forecast-panel"
 import { useMonthSelection } from "@/hooks/use-month-selection"
 import {
@@ -38,7 +39,7 @@ import {
 } from "@/lib/snapshot-demo-data"
 import { SNAPSHOT_LIVING_GLYPH } from "@/lib/snapshot-living-glyphs"
 import { amountInter, myJourneyNav } from "@/lib/fonts"
-import { usePlannedStashSpending, type PlannedStashSpendingApplyTo } from "@/lib/planned-stash-spending"
+import { isMonthBill, isMonthCategory, savingsPotName, useLifeExtras } from "@/lib/life-extras"
 import {
   CreditPaymentClearingModal,
   cardPayKey,
@@ -250,46 +251,6 @@ const MONTH_ACTIVITY: LogTxn[] = [
   { id: "c9", day: 2, merchant: "Uber", amount: 15, categoryId: "gas" },
 ]
 
-const EXTRA_BILL_NAMES = [
-  "Student Loan",
-  "Health Insurance",
-  "Dental Insurance",
-  "Life Insurance",
-  "Natural Gas",
-  "Trash & Recycling",
-  "Renters Insurance",
-  "Streaming Bundle",
-  "Cloud Storage",
-  "Domain & Hosting",
-  "Phone Insurance",
-  "Parking Permit",
-  "Toll Pass",
-  "Childcare",
-  "Pet Care",
-  "Lawn Service",
-  "Security System",
-  "Storage Unit",
-  "Union Dues",
-  "Professional License",
-  "Newspaper",
-  "Charity Pledge",
-  "Alimony",
-  "529 Contribution",
-  "HSA Contribution",
-  "Gym Class Pack",
-  "Internet Backup",
-  "Water Softener",
-  "HOA Special",
-  "Warranty Plan",
-  "Identity Protection",
-  "Roadside Assist",
-  "Software Suite",
-  "Music Family Plan",
-  "News Subscription",
-  "Postage Meter",
-  "PO Box",
-]
-
 const ESCROW_SETTLEMENTS = [
   {
     id: "e1",
@@ -307,16 +268,9 @@ const ESCROW_SETTLEMENTS = [
   },
 ]
 
-const PLAN_BILLS: SnapshotBill[] = [
-  ...SNAPSHOT_BILLS,
-  ...EXTRA_BILL_NAMES.map((name, i) => ({
-    id: `extra-${i}`,
-    listName: name,
-    dueDay: (i % 28) + 1,
-    amount: 12 + ((i * 17) % 180),
-    paymentMode: (i % 5 === 0 ? "manual" : "autodraft") as SnapshotBill["paymentMode"],
-  })),
-].sort((a, b) => a.dueDay - b.dueDay || a.listName.localeCompare(b.listName))
+const PLAN_BILLS: SnapshotBill[] = [...SNAPSHOT_BILLS].sort(
+  (a, b) => a.dueDay - b.dueDay || a.listName.localeCompare(b.listName),
+)
 
 function fmtDollars(n: number) {
   return `$${Math.abs(n).toLocaleString()}`
@@ -658,6 +612,8 @@ function PlanDetailsDialog({
   monthName,
   prevMonthName,
   livingLines,
+  paidTotal,
+  upcomingTotal,
   creditPayments,
   expectedCashout,
   daysToCashout,
@@ -667,18 +623,12 @@ function PlanDetailsDialog({
   monthName: string
   prevMonthName: string
   livingLines: SnapshotLivingLine[]
+  paidTotal: number
+  upcomingTotal: number
   creditPayments: { id: string; label: string; additionalNeeded: number }[]
   expectedCashout: number
   daysToCashout: number
 }) {
-  const paidTotal = SNAPSHOT_BILLS.filter((bill) => bill.dueDay <= SNAPSHOT_AS_OF_DAY).reduce(
-    (sum, bill) => sum + bill.amount,
-    0,
-  )
-  const upcomingTotal = SNAPSHOT_BILLS.filter((bill) => bill.dueDay > SNAPSHOT_AS_OF_DAY).reduce(
-    (sum, bill) => sum + bill.amount,
-    0,
-  )
   const billTotal = paidTotal + upcomingTotal
   const livingRows = livingLines.map((line) => ({
     id: line.id,
@@ -794,7 +744,7 @@ function PlanDetailsDialog({
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-3">
                   <h4 className="text-sm font-bold text-[#0087D2]">
-                    Additional Needed for Credit Card Payments
+                    {monthName} funds used for Credit Card Payments
                   </h4>
                   <span className={cn("shrink-0 text-sm font-semibold tabular-nums text-slate-900", amountInter.className)}>
                     {fmtDollars(creditAdditionalTotal)}
@@ -993,15 +943,10 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const [billsReviewed, setBillsReviewed] = useState(false)
   const [planDetailsOpen, setPlanDetailsOpen] = useState(false)
   const [billsTotalInfoOpen, setBillsTotalInfoOpen] = useState(false)
+  const { plannedExpenses, addPlannedExpense, updatePlannedExpense, removePlannedExpense } =
+    useLifeExtras()
   const [plannedSpendingInfoOpen, setPlannedSpendingInfoOpen] = useState(false)
-  const { stashSpending, addStashSpending, updateStashSpending } = usePlannedStashSpending()
-  const [purchaseOpen, setPurchaseOpen] = useState(false)
-  const [purchaseEditId, setPurchaseEditId] = useState<string | null>(null)
-  const [purchaseName, setPurchaseName] = useState("")
-  const [purchaseAmount, setPurchaseAmount] = useState("")
-  const [purchaseMonth, setPurchaseMonth] = useState<MonthLabel>("Dec")
-  const [purchaseDay, setPurchaseDay] = useState("1")
-  const [purchaseApplyTo, setPurchaseApplyTo] = useState<PlannedStashSpendingApplyTo>("direct-stash")
+  const [plannedSession, setPlannedSession] = useState<{ id: string | null; key: number } | null>(null)
   const [creditPaymentDetailsOpen, setCreditPaymentDetailsOpen] = useState(false)
   const [clearingStatement, setClearingStatement] = useState<CreditClearingStatement | null>(null)
   const [savedClearings, setSavedClearings] = useState<Record<string, SavedCreditClearing>>({})
@@ -1040,9 +985,7 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const [newExpenseOpen, setNewExpenseOpen] = useState(false)
   const [newExpenseName, setNewExpenseName] = useState("")
   const [newExpenseFunded, setNewExpenseFunded] = useState("0")
-  const [newExpenseFundedEditText, setNewExpenseFundedEditText] = useState("0")
-  const [editingNewExpenseFunded, setEditingNewExpenseFunded] = useState(false)
-  const skipNewExpenseFundedCancel = useRef(false)
+  const [newExpenseScope, setNewExpenseScope] = useState<"month" | "forward">("forward")
   const [billEditId, setBillEditId] = useState<string | null>(null)
   const [billAmountDraft, setBillAmountDraft] = useState("")
   const [billDueDraft, setBillDueDraft] = useState("")
@@ -1069,41 +1012,52 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     return Math.max(0, Math.ceil((nextFirst.getTime() - anchor.getTime()) / (24 * 60 * 60 * 1000)))
   }, [selectedMonthIndex])
 
-  const monthStashSpending = useMemo(
+  /** Stash / Savings items expected this month, plus earlier ones still open. */
+  const monthPlannedSpending = useMemo(
     () =>
-      stashSpending
-        .filter((item) => item.monthIndex === selectedMonthIndex)
-        .sort((a, b) => a.day - b.day || a.name.localeCompare(b.name)),
-    [stashSpending, selectedMonthIndex],
+      plannedExpenses
+        .filter(
+          (item) =>
+            item.source.kind !== "month" &&
+            !item.done &&
+            item.monthIndex !== null &&
+            item.monthIndex <= selectedMonthIndex,
+        )
+        .sort(
+          (a, b) =>
+            (a.monthIndex ?? 0) - (b.monthIndex ?? 0) ||
+            (a.day ?? 0) - (b.day ?? 0) ||
+            a.name.localeCompare(b.name),
+        ),
+    [plannedExpenses, selectedMonthIndex],
   )
-
-  const openStashSpending = (id?: string) => {
-    const existing = id ? stashSpending.find((item) => item.id === id) : undefined
-    setPurchaseEditId(existing?.id ?? null)
-    setPurchaseName(existing?.name ?? "")
-    setPurchaseAmount(existing ? String(existing.amount) : "")
-    setPurchaseMonth(existing ? (MONTH_LABELS[existing.monthIndex] ?? selectedMonth) : selectedMonth)
-    setPurchaseDay(existing ? String(existing.day) : "1")
-    setPurchaseApplyTo(existing?.applyTo ?? "direct-stash")
-    setPurchaseOpen(true)
+  const openPlannedSpending = (id: string | null) => {
+    setPlannedSession({ id, key: Date.now() })
   }
-
-  const saveStashSpending = () => {
-    const name = purchaseName.trim()
-    const amount = Number.parseInt(purchaseAmount || "0", 10)
-    if (!name || !Number.isFinite(amount) || amount <= 0) return
-    const monthIndex = monthIndexFromLabel(purchaseMonth) ?? selectedMonthIndex
-    const day = Math.min(31, Math.max(1, Number.parseInt(purchaseDay || "1", 10) || 1))
-    const closed = getMonthStripFlags(monthIndex, { budgetYear: DEFAULT_BUDGET_YEAR }).isArchived
-    if (closed) {
-      const original = purchaseEditId ? stashSpending.find((item) => item.id === purchaseEditId) : undefined
-      if (!original || original.monthIndex !== monthIndex) return
-    }
-    const payload = { name, amount, monthIndex, day, applyTo: purchaseApplyTo }
-    if (purchaseEditId) updateStashSpending(purchaseEditId, payload)
-    else addStashSpending(payload)
-    setPurchaseOpen(false)
-  }
+  const monthPlannedExpenses = useMemo(
+    () =>
+      plannedExpenses.filter(
+        (item) =>
+          item.source.kind === "month" && item.source.monthIndex === selectedMonthIndex,
+      ),
+    [plannedExpenses, selectedMonthIndex],
+  )
+  const monthSingleExpenses = useMemo(
+    () => monthPlannedExpenses.filter(isMonthBill),
+    [monthPlannedExpenses],
+  )
+  const monthSingleExpenseIds = useMemo(
+    () => new Set(monthSingleExpenses.map((item) => item.id)),
+    [monthSingleExpenses],
+  )
+  const monthCategories = useMemo(
+    () => monthPlannedExpenses.filter(isMonthCategory),
+    [monthPlannedExpenses],
+  )
+  const monthCategoryIds = useMemo(
+    () => new Set(monthCategories.map((item) => item.id)),
+    [monthCategories],
+  )
 
   const assignCategory = (txnId: string, categoryId: string | null) => {
     setAssignments((current) => ({ ...current, [txnId]: categoryId }))
@@ -1160,13 +1114,17 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
 
   const livingLines = useMemo(() => {
     const removed = new Set(removedLivingIds[selectedMonth] ?? [])
-    const withMonthState = (line: SnapshotLivingLine) => {
+    const spentDelta = (id: string) => {
       let delta = 0
       for (const txn of MONTH_ACTIVITY) {
         const effective = countsTowardMonth(txn) ? displayCategory(txn) : null
-        if (effective === line.id) delta += txn.amount
-        if (txn.categoryId === line.id) delta -= txn.amount
+        if (effective === id) delta += txn.amount
+        if (txn.categoryId === id) delta -= txn.amount
       }
+      return delta
+    }
+    const withMonthState = (line: SnapshotLivingLine) => {
+      const delta = spentDelta(line.id)
       const budgeted = budgets[line.id] ?? line.target
       const renamed = livingNameOverrides[`${selectedMonth}:${line.id}`]?.trim()
       return {
@@ -1181,13 +1139,21 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     const addedThisMonth = (addedLivingByMonth[selectedMonth] ?? [])
       .filter((line) => !removed.has(line.id))
       .map(withMonthState)
-    return [...fromTemplate, ...addedThisMonth]
+    const monthOnly: SnapshotLivingLine[] = monthCategories.map((category) => ({
+      id: category.id,
+      name: category.name,
+      shortName: category.name,
+      target: category.plan,
+      spent: category.spent + spentDelta(category.id),
+    }))
+    return [...fromTemplate, ...addedThisMonth, ...monthOnly]
   }, [
     activityOverrides,
     addedLivingByMonth,
     assignments,
     budgets,
     livingNameOverrides,
+    monthCategories,
     removedLivingIds,
     selectedMonth,
   ])
@@ -1230,17 +1196,68 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     return `${monthName} Living`
   }
 
-  const snapshotBills = useMemo(() => {
-    const paid = SNAPSHOT_BILLS.filter((bill) => bill.dueDay <= SNAPSHOT_AS_OF_DAY)
-    const upcoming = SNAPSHOT_BILLS.filter((bill) => bill.dueDay > SNAPSHOT_AS_OF_DAY)
-    return {
-      paidCount: paid.length,
-      paidTotal: paid.reduce((sum, bill) => sum + bill.amount, 0),
-      upcomingCount: upcoming.length,
-      upcomingTotal: upcoming.reduce((sum, bill) => sum + bill.amount, 0),
-      total: SNAPSHOT_BILLS.reduce((sum, bill) => sum + bill.amount, 0),
+  const budgetBills = useMemo(() => {
+    const withOverrides = (bill: SnapshotBill) => ({
+      ...bill,
+      amount: billAmountOverrides[bill.id] ?? bill.amount,
+      dueDay: billDueOverrides[bill.id] ?? bill.dueDay,
+      paymentMode: billModeOverrides[bill.id] ?? bill.paymentMode,
+    })
+    const fromLifeExtras: SnapshotBill[] = monthSingleExpenses.map((item) => ({
+      id: item.id,
+      listName: item.name,
+      dueDay: item.day ?? 28,
+      amount: item.plan,
+      paymentMode: "manual",
+    }))
+    return [
+      ...PLAN_BILLS.map(withOverrides),
+      ...addedBills.map(withOverrides),
+      ...fromLifeExtras,
+    ]
+  }, [addedBills, billAmountOverrides, billDueOverrides, billModeOverrides, monthSingleExpenses])
+
+  const budgetBillStatus = (bill: SnapshotBill): BillStatus => {
+    if (monthSingleExpenseIds.has(bill.id)) {
+      const item = monthSingleExpenses.find((entry) => entry.id === bill.id)
+      return item?.done || isArchivedMonth ? "paid" : "pay"
     }
-  }, [])
+    if (billPaidOverrides[bill.id] === true) return "paid"
+    if (billPaidOverrides[bill.id] === false) {
+      return bill.paymentMode === "manual" ? "pay" : "autodraft"
+    }
+    if (isArchivedMonth) return "paid"
+    return getBillStatus(bill, SNAPSHOT_AS_OF_DAY)
+  }
+
+  const planBillTotals = useMemo(() => {
+    const unpaid = budgetBills.filter((bill) => budgetBillStatus(bill) !== "paid")
+    return {
+      total: budgetBills.reduce(
+        (sum, bill) => sum + billRowAmount(bill, budgetBillStatus(bill)),
+        0,
+      ),
+      unpaid: unpaid.reduce((sum, bill) => sum + bill.amount, 0),
+    }
+  }, [budgetBills, billPaidOverrides, isArchivedMonth])
+
+  const snapshotBills = useMemo(() => {
+    let paidCount = 0
+    let paidTotal = 0
+    for (const bill of budgetBills) {
+      const status = budgetBillStatus(bill)
+      if (status !== "paid") continue
+      paidCount += 1
+      paidTotal += billRowAmount(bill, status)
+    }
+    return {
+      paidCount,
+      paidTotal,
+      upcomingCount: budgetBills.length - paidCount,
+      upcomingTotal: planBillTotals.unpaid,
+      total: planBillTotals.total,
+    }
+  }, [budgetBills, billPaidOverrides, isArchivedMonth, planBillTotals])
 
   const livingUnspent = livingLines.reduce((sum, line) => sum + Math.max(0, line.target - line.spent), 0)
   const livingLiability = livingLines.reduce((sum, line) => sum + Math.max(line.target, line.spent), 0)
@@ -1393,36 +1410,6 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const incomeLines = incomeForMonth(selectedMonth)
   const incomeTotal = incomeLines.reduce((sum, line) => sum + line.amount, 0)
 
-  const budgetBills = useMemo(() => {
-    const withOverrides = (bill: SnapshotBill) => ({
-      ...bill,
-      amount: billAmountOverrides[bill.id] ?? bill.amount,
-      dueDay: billDueOverrides[bill.id] ?? bill.dueDay,
-      paymentMode: billModeOverrides[bill.id] ?? bill.paymentMode,
-    })
-    return [...PLAN_BILLS.map(withOverrides), ...addedBills.map(withOverrides)]
-  }, [addedBills, billAmountOverrides, billDueOverrides, billModeOverrides])
-
-  const budgetBillStatus = (bill: SnapshotBill): BillStatus => {
-    if (billPaidOverrides[bill.id] === true) return "paid"
-    if (billPaidOverrides[bill.id] === false) {
-      return bill.paymentMode === "manual" ? "pay" : "autodraft"
-    }
-    if (isArchivedMonth) return "paid"
-    return getBillStatus(bill, SNAPSHOT_AS_OF_DAY)
-  }
-
-  const planBillTotals = useMemo(() => {
-    const unpaid = budgetBills.filter((bill) => budgetBillStatus(bill) !== "paid")
-    return {
-      total: budgetBills.reduce(
-        (sum, bill) => sum + billRowAmount(bill, budgetBillStatus(bill)),
-        0,
-      ),
-      unpaid: unpaid.reduce((sum, bill) => sum + bill.amount, 0),
-    }
-  }, [budgetBills, billPaidOverrides, isArchivedMonth])
-
   const orderedBudgetBills = useMemo(
     () =>
       [...budgetBills].sort(
@@ -1458,7 +1445,9 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const editingLivingGlyph = editingLiving ? SNAPSHOT_LIVING_GLYPH[editingLiving.id] : null
   const editingLivingFunded = Math.max(0, Number(livingTargetDraft) || 0)
   const editingLivingRemaining = editingLiving ? editingLivingFunded - editingLiving.spent : 0
-  const editingLivingIsMonthOnly = !!editingLiving?.id.startsWith("added-living-")
+  const editingLivingIsMonthOnly =
+    !!editingLiving &&
+    (editingLiving.id.startsWith("added-living-") || monthCategoryIds.has(editingLiving.id))
   const livingForwardMonthRange =
     selectedMonth === MONTH_LABELS[MONTH_LABELS.length - 1]
       ? selectedMonth
@@ -1533,6 +1522,14 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const saveLivingEdit = () => {
     if (!livingEditId) return
     const trimmed = livingNameDraft.trim()
+    if (monthCategoryIds.has(livingEditId)) {
+      updatePlannedExpense(livingEditId, {
+        ...(trimmed ? { name: trimmed } : {}),
+        plan: Math.max(0, Number(livingTargetDraft) || 0),
+      })
+      closeLivingEdit()
+      return
+    }
     if (trimmed) {
       const isMonthOnly = livingEditId.startsWith("added-living-")
       const start = MONTH_LABELS.indexOf(selectedMonth)
@@ -1580,7 +1577,9 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
       })
     }
 
-    if (isMonthOnly) {
+    if (monthCategoryIds.has(id)) {
+      removePlannedExpense(id)
+    } else if (isMonthOnly) {
       setAddedLivingByMonth((current) => ({
         ...current,
         [selectedMonth]: (current[selectedMonth] ?? []).filter((line) => line.id !== id),
@@ -1604,51 +1603,53 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
   const openNewExpense = () => {
     setNewExpenseName("")
     setNewExpenseFunded("0")
-    setNewExpenseFundedEditText("0")
-    setEditingNewExpenseFunded(false)
+    setNewExpenseScope(
+      selectedMonth === MONTH_LABELS[MONTH_LABELS.length - 1] ? "month" : "forward",
+    )
     setNewExpenseOpen(true)
   }
 
   const newExpenseFundedAmount = Math.max(0, Number(newExpenseFunded) || 0)
 
-  const startNewExpenseFundedEdit = () => {
-    setNewExpenseFundedEditText(newExpenseFunded)
-    setEditingNewExpenseFunded(true)
-  }
-
-  const cancelNewExpenseFunded = () => {
-    if (skipNewExpenseFundedCancel.current) {
-      skipNewExpenseFundedCancel.current = false
-      setEditingNewExpenseFunded(false)
-      return
-    }
-    setNewExpenseFundedEditText(newExpenseFunded)
-    setEditingNewExpenseFunded(false)
-  }
-
-  const commitNewExpenseFunded = () => {
-    setNewExpenseFunded(String(Math.max(0, Number(newExpenseFundedEditText) || 0)))
-    setEditingNewExpenseFunded(false)
-  }
-
   const saveNewExpense = () => {
     const name = newExpenseName.trim()
     if (!name) return
     const funded = newExpenseFundedAmount
-    const id = `added-living-${selectedMonth}-${Date.now()}`
-    setAddedLivingByMonth((current) => ({
-      ...current,
-      [selectedMonth]: [
-        ...(current[selectedMonth] ?? []),
-        {
-          id,
-          name,
-          shortName: name,
-          target: funded,
-          spent: 0,
-        },
-      ],
-    }))
+    const monthOnly =
+      newExpenseScope === "month" ||
+      selectedMonth === MONTH_LABELS[MONTH_LABELS.length - 1]
+    if (monthOnly) {
+      addPlannedExpense({
+        name,
+        plan: funded,
+        spent: 0,
+        source: { kind: "month", monthIndex: selectedMonthIndex },
+        monthIndex: selectedMonthIndex,
+        day: null,
+        done: false,
+        monthKind: "category",
+      })
+      setNewExpenseOpen(false)
+      return
+    }
+    const id = `living-added-${Date.now()}`
+    const start = MONTH_LABELS.indexOf(selectedMonth)
+    const monthsToAdd =
+      start >= 0 ? MONTH_LABELS.slice(start) : ([selectedMonth] as MonthLabel[])
+    const line: SnapshotLivingLine = {
+      id,
+      name,
+      shortName: name,
+      target: funded,
+      spent: 0,
+    }
+    setAddedLivingByMonth((current) => {
+      const next = { ...current }
+      for (const month of monthsToAdd) {
+        next[month] = [...(next[month] ?? []), { ...line }]
+      }
+      return next
+    })
     setBudgets((current) => ({ ...current, [id]: funded }))
     setNewExpenseOpen(false)
   }
@@ -1664,6 +1665,11 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
     if (!billEditId) return
     const amount = Math.max(0, Number(billAmountDraft) || 0)
     const dueDay = Math.min(28, Math.max(1, Math.round(Number(billDueDraft) || 1)))
+    if (monthSingleExpenseIds.has(billEditId)) {
+      updatePlannedExpense(billEditId, { plan: amount, day: dueDay })
+      setBillEditId(null)
+      return
+    }
     setBillAmountOverrides((current) => ({ ...current, [billEditId]: amount }))
     setBillDueOverrides((current) => ({ ...current, [billEditId]: dueDay }))
     setBillModeOverrides((current) => ({
@@ -2350,61 +2356,89 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
               </article>
 
               <section className="mt-4 font-sans" aria-label="Planned Spending">
-                  <div className="flex items-center justify-end gap-2 px-3">
-                    {monthStashSpending.length > 0 ? (
-                      <div className="flex min-w-0 flex-1 items-center gap-1">
-                        <p className="truncate font-mono text-[10px] font-medium uppercase tracking-wide text-slate-500">
-                          Planned spending
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setPlannedSpendingInfoOpen(true)}
-                          aria-label="About planned spending"
-                          className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-slate-400 hover:text-[#0087D2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0087D2]"
-                        >
-                          <Info className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden />
-                        </button>
-                      </div>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => openStashSpending()}
-                      className="inline-flex shrink-0 cursor-pointer items-center font-sans text-[11px] font-semibold text-[#0087D2] underline-offset-2 hover:underline"
-                    >
-                      + Planned Spending
-                    </button>
-                  </div>
-                  {monthStashSpending.length > 0 ? (
-                  <ul className="mt-2.5">
-                    {monthStashSpending.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => openStashSpending(item.id)}
-                          className="flex w-full cursor-pointer items-center gap-2 rounded-[2px] px-3 py-1.5 text-left hover:bg-stone-200/70"
-                        >
-                          <span className={cn("w-[3.75rem] shrink-0 text-[11px] tabular-nums text-slate-500", amountInter.className)}>
-                            {selectedMonth} {item.day}
-                          </span>
-                          <span className="min-w-0 flex-1 truncate text-[13px] text-slate-800">{item.name}</span>
-                          {item.applyTo === "direct-stash" ? (
-                            <span className="shrink-0 rounded-[2px] border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide text-indigo-800">
-                              Stash
-                            </span>
-                          ) : (
-                            <span className="shrink-0 font-mono text-[10px] uppercase tracking-wide text-slate-500">
-                              Timeline
-                            </span>
-                          )}
-                          <span className={cn("w-16 shrink-0 text-right text-[11px] font-medium tabular-nums text-slate-700", amountInter.className)}>
-                            {fmtDollars(item.amount)}
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
+                <div className="flex items-center justify-end gap-2 px-3">
+                  {monthPlannedSpending.length > 0 ? (
+                    <div className="flex min-w-0 flex-1 items-center gap-1">
+                      <p className="truncate font-mono text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                        Planned spending
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPlannedSpendingInfoOpen(true)}
+                        aria-label="About planned spending"
+                        className="inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[2px] text-slate-400 hover:text-[#0087D2] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#0087D2]"
+                      >
+                        <Info className="h-3.5 w-3.5 stroke-[1.75]" aria-hidden />
+                      </button>
+                    </div>
                   ) : null}
-                </section>
+                  <button
+                    type="button"
+                    onClick={() => openPlannedSpending(null)}
+                    className="inline-flex shrink-0 cursor-pointer items-center font-sans text-[11px] font-semibold text-[#0087D2] underline-offset-2 hover:underline"
+                  >
+                    + Planned Spending
+                  </button>
+                </div>
+                {monthPlannedSpending.length > 0 ? (
+                  <ul className="mt-2.5">
+                    {monthPlannedSpending.map((item) => {
+                      const monthLabel = MONTH_LABELS[item.monthIndex ?? selectedMonthIndex]
+                      const stillOpen = item.monthIndex !== selectedMonthIndex
+                      return (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            onClick={() => openPlannedSpending(item.id)}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-[2px] px-3 py-1.5 text-left hover:bg-stone-200/70"
+                          >
+                            <span
+                              className={cn(
+                                "w-[3.75rem] shrink-0 text-[11px] tabular-nums",
+                                stillOpen ? "font-medium text-amber-700" : "text-slate-500",
+                                amountInter.className,
+                              )}
+                              title={
+                                stillOpen ? `Expected ${monthLongNameFromLabel(monthLabel!)} · still open` : undefined
+                              }
+                            >
+                              {stillOpen ? (
+                                "Past"
+                              ) : (
+                                <>
+                                  {monthLabel}
+                                  {item.day ? ` ${item.day}` : ""}
+                                </>
+                              )}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[13px] text-slate-800">{item.name}</span>
+                            {item.source.kind === "savings" ? (
+                              <span
+                                className="shrink-0 rounded-[2px] border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide text-emerald-800"
+                                title={savingsPotName(item.source.potId)}
+                              >
+                                Savings
+                              </span>
+                            ) : (
+                              <span className="shrink-0 rounded-[2px] border border-indigo-300 bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium uppercase tracking-wide text-indigo-800">
+                                Stash
+                              </span>
+                            )}
+                            <span
+                              className={cn(
+                                "w-16 shrink-0 text-right text-[11px] font-medium tabular-nums text-slate-700",
+                                amountInter.className,
+                              )}
+                            >
+                              {fmtDollars(item.plan)}
+                            </span>
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : null}
+              </section>
             </div>
 
             <article
@@ -2722,25 +2756,6 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                 right={fmtDollars(additionalFundsNeededForCards)}
                 rightClassName="text-sm text-slate-800"
               />
-              {monthStashSpending.length > 0 ? (
-                <>
-                  <div className="mb-1 mt-4 border-b border-slate-200 pb-2">
-                    <h4 className="text-sm font-semibold text-slate-900">Stash</h4>
-                    <p className="text-[11px] italic text-slate-400">
-                      Planned spending. Outside Bills, Living Expenses, and this month&apos;s cashout.
-                    </p>
-                  </div>
-                  {monthStashSpending.map((item) => (
-                    <Leader
-                      key={item.id}
-                      left={item.name}
-                      meta={`${monthAbbrev} ${item.day} · ${item.applyTo === "direct-stash" ? "Stash" : "Timeline"}`}
-                      right={fmtDollars(item.amount)}
-                      rightClassName="text-sm text-slate-700"
-                    />
-                  ))}
-                </>
-              ) : null}
               <Leader
                 left="Expected Cashout"
                 meta="if every planned dollar is spent"
@@ -2832,7 +2847,7 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
                       <span>
                         Bills checklist reviewed
                         <span className="mt-0.5 block text-xs italic text-slate-400">
-                          {PLAN_BILLS.length} items · {fmtDollars(planBillTotals.unpaid)} unpaid
+                          {budgetBills.length} items · {fmtDollars(planBillTotals.unpaid)} unpaid
                         </span>
                       </span>
                     </label>
@@ -2912,6 +2927,8 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
         monthName={monthName}
         prevMonthName={prevMonthName}
         livingLines={livingLines}
+        paidTotal={snapshotBills.paidTotal}
+        upcomingTotal={snapshotBills.upcomingTotal}
         creditPayments={creditPaymentRows.map((cycle) => ({
           id: cycle.id,
           label: `${cycle.cardLabel} · ${cycle.lastFour}`,
@@ -3241,151 +3258,72 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
         </DialogContent>
       </Dialog>
 
-      <Dialog
-        open={newExpenseOpen}
-        onOpenChange={(open) => {
-          setNewExpenseOpen(open)
-          if (!open) setEditingNewExpenseFunded(false)
-        }}
-      >
+      <Dialog open={newExpenseOpen} onOpenChange={setNewExpenseOpen}>
         <DialogContent
-          className="gap-0 rounded-[2px] border border-slate-300 bg-white p-0 shadow-none sm:max-w-md"
+          className="gap-3 rounded-[2px] border border-slate-300 p-4 shadow-md sm:max-w-sm"
           showCloseButton
         >
-          <DialogHeader className="gap-1 border-b border-slate-200 bg-white px-4 py-3 pr-12 text-left">
-            <DialogTitle className="flex min-w-0 items-center gap-1.5 font-sans text-[15px] font-bold tracking-tight text-slate-700">
-              <span className="shrink-0">Living Expenses</span>
-              <span className="mx-1 shrink-0 font-normal text-slate-300" aria-hidden>
-                |
-              </span>
-              <span className="truncate text-[13px] font-semibold text-slate-800">{monthName}</span>
+          <DialogHeader className="gap-1">
+            <DialogTitle className="font-sans text-base font-bold text-slate-900">
+              New Living Expense Category
             </DialogTitle>
           </DialogHeader>
-          <div className="bg-white px-4 py-3 font-sans">
-            <section className="overflow-hidden rounded-[2px] border border-sky-200 bg-slate-50">
-              <div className="border-b border-sky-200 bg-sky-100/80 px-3 py-2">
+          <label className="flex items-center gap-3 font-sans text-[13px] font-semibold text-slate-700">
+            <span className="w-[7.5rem] shrink-0">Category name</span>
+            <input
+              autoFocus
+              type="text"
+              value={newExpenseName}
+              onChange={(event) => setNewExpenseName(event.target.value)}
+              className="h-9 min-w-0 flex-1 rounded-[2px] border border-slate-300 bg-white px-2.5 font-sans text-sm font-normal text-slate-900 outline-none focus:border-[#0087D2]"
+            />
+          </label>
+          <label className="flex items-center gap-3 font-sans text-[13px] font-semibold text-slate-700">
+            <span className="w-[7.5rem] shrink-0">Budget amount</span>
+            <input
+              type="number"
+              min={0}
+              step={1}
+              inputMode="numeric"
+              value={newExpenseFunded}
+              onChange={(event) => setNewExpenseFunded(event.target.value)}
+              onFocus={(event) => event.currentTarget.select()}
+              className={cn(
+                "h-9 min-w-0 flex-1 rounded-[2px] border border-slate-300 bg-white px-2.5 text-sm font-normal tabular-nums text-slate-900 outline-none [appearance:textfield] focus:border-[#0087D2] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
+                amountInter.className,
+              )}
+            />
+          </label>
+          {livingForwardMonthRange !== selectedMonth ? (
+            <fieldset className="space-y-2 font-sans">
+              <legend className="sr-only">Add to months</legend>
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
                 <input
-                  autoFocus
-                  type="text"
-                  value={newExpenseName}
-                  placeholder="New Living Expense Category Name"
-                  aria-label="Category name"
-                  onChange={(event) => setNewExpenseName(event.target.value)}
-                  className="h-7 w-full min-w-0 rounded-[2px] border border-slate-300 bg-white px-1.5 text-[13px] font-semibold text-slate-800 outline-none placeholder:font-medium placeholder:text-slate-400 focus:border-[#0087D2]"
+                  type="radio"
+                  name="new-expense-scope"
+                  checked={newExpenseScope === "month"}
+                  onChange={() => setNewExpenseScope("month")}
+                  className="h-3.5 w-3.5 border-slate-300"
                 />
-                <p className="mt-1 text-[11px] leading-snug text-slate-500">
-                  Adds a category for {monthName} only.
-                </p>
-              </div>
-              <div className="space-y-2.5 py-3 pl-6 pr-3">
-                <div className={livingEditCols}>
-                  <span className="text-[13px] font-semibold text-slate-800">Budget</span>
-                  {editingNewExpenseFunded ? (
-                    <input
-                      id="new-living-total-funded"
-                      autoFocus
-                      type="number"
-                      min={0}
-                      step={1}
-                      inputMode="numeric"
-                      aria-label="Budget"
-                      value={newExpenseFundedEditText}
-                      onChange={(event) => setNewExpenseFundedEditText(event.target.value)}
-                      onFocus={(event) => event.currentTarget.select()}
-                      onMouseUp={(event) => event.preventDefault()}
-                      onBlur={cancelNewExpenseFunded}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault()
-                          skipNewExpenseFundedCancel.current = true
-                          commitNewExpenseFunded()
-                        }
-                        if (event.key === "Escape") {
-                          event.preventDefault()
-                          cancelNewExpenseFunded()
-                        }
-                      }}
-                      className={cn(
-                        "w-full rounded-[2px] border border-slate-300 bg-white px-2 py-1 text-right text-[15px] font-semibold tabular-nums text-slate-900 outline-none [appearance:textfield] focus:border-[#0087D2] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none",
-                        amountInter.className,
-                      )}
-                    />
-                  ) : (
-                    <span
-                      className={cn(
-                        "block w-full text-right text-[15px] font-semibold tabular-nums text-slate-900",
-                        amountInter.className,
-                      )}
-                    >
-                      {fmtDollars(newExpenseFundedAmount)}
-                    </span>
-                  )}
-                  <span className="flex w-full items-center gap-0.5">
-                    {editingNewExpenseFunded ? (
-                      <>
-                        <button
-                          type="button"
-                          aria-label="Save budget"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={commitNewExpenseFunded}
-                          className="cursor-pointer p-0 font-sans text-[11px] font-semibold text-[#0087D2] hover:text-[#006BB3] hover:underline"
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Cancel budget edit"
-                          onMouseDown={(event) => event.preventDefault()}
-                          onClick={cancelNewExpenseFunded}
-                          className="shrink-0 cursor-pointer text-slate-400 hover:text-slate-600"
-                        >
-                          <X className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label="Edit budget"
-                        onClick={startNewExpenseFundedEdit}
-                        className="cursor-pointer p-0 text-[#0087D2] hover:text-[#006BB3]"
-                      >
-                        <Pencil className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
-                      </button>
-                    )}
-                  </span>
-                </div>
-                <div className={livingEditCols}>
-                  <span className="text-[13px] text-slate-600">Spent</span>
-                  <span
-                    className={cn(
-                      "block w-full text-right text-[13px] font-medium tabular-nums text-slate-500",
-                      amountInter.className,
-                    )}
-                  >
-                    {fmtDollars(0)}
-                  </span>
-                  <span />
-                </div>
-                <div className={livingEditCols}>
-                  <span className="text-[13px] text-slate-600">Available</span>
-                  <span
-                    className={cn(
-                      "block w-full text-right text-[13px] font-semibold tabular-nums text-emerald-700",
-                      amountInter.className,
-                    )}
-                  >
-                    {fmtDollars(newExpenseFundedAmount)}
-                  </span>
-                  <span />
-                </div>
-              </div>
-            </section>
-          </div>
-          <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-white px-4 py-3 font-sans">
+                <span>Add to {selectedMonth} only</span>
+              </label>
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+                <input
+                  type="radio"
+                  name="new-expense-scope"
+                  checked={newExpenseScope === "forward"}
+                  onChange={() => setNewExpenseScope("forward")}
+                  className="h-3.5 w-3.5 border-slate-300"
+                />
+                <span>Add to {livingForwardMonthRange}</span>
+              </label>
+            </fieldset>
+          ) : null}
+          <DialogFooter className="gap-2 sm:justify-end">
             <button
               type="button"
               onClick={() => setNewExpenseOpen(false)}
-              className="cursor-pointer rounded-[2px] border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-stone-50"
+              className="cursor-pointer rounded-[2px] border border-slate-300 bg-white px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
             >
               Cancel
             </button>
@@ -3393,11 +3331,11 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
               type="button"
               onClick={saveNewExpense}
               disabled={!newExpenseName.trim()}
-              className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#006BB3] disabled:cursor-not-allowed disabled:opacity-40"
+              className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 font-sans text-xs font-semibold text-white hover:bg-[#006BB3] disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:hover:bg-slate-100"
             >
-              Save
+              Add
             </button>
-          </div>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
@@ -3608,115 +3546,17 @@ export function LogbookWorkspace({ mode = "chair" }: { mode?: "chair" | "now" })
         </DialogContent>
       </Dialog>
 
-      <Dialog open={purchaseOpen} onOpenChange={setPurchaseOpen}>
-        <DialogContent
-          className="gap-3 rounded-[2px] border border-slate-300 bg-white p-4 shadow-none sm:max-w-md"
-          showCloseButton
-        >
-          <DialogHeader className="gap-1">
-            <DialogTitle className="font-sans text-[15px] font-bold tracking-tight text-slate-700">
-              {purchaseEditId ? "Edit Spending" : "Planned Spending"}
-            </DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col gap-3 font-sans">
-            <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
-              Name
-              <input
-                value={purchaseName}
-                onChange={(event) => setPurchaseName(event.target.value)}
-                className="h-9 rounded-[2px] border border-slate-300 bg-white px-3 text-[14px] font-medium text-slate-800 outline-none focus:border-[#0087D2]"
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
-              Amount
-              <input
-                value={purchaseAmount}
-                onChange={(event) => setPurchaseAmount(event.target.value.replace(/[^\d]/g, ""))}
-                inputMode="numeric"
-                className={cn(
-                  "h-9 rounded-[2px] border border-slate-300 bg-white px-3 text-[15px] font-semibold tabular-nums text-slate-800 outline-none focus:border-[#0087D2]",
-                  amountInter.className,
-                )}
-              />
-            </label>
-            <div className="grid grid-cols-2 gap-3">
-              <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
-                Month
-                <select
-                  value={purchaseMonth}
-                  onChange={(event) => setPurchaseMonth(event.target.value as MonthLabel)}
-                  className="h-9 rounded-[2px] border border-slate-300 bg-white px-2 text-[13px] text-slate-800 outline-none focus:border-[#0087D2]"
-                >
-                  {MONTH_LABELS.map((label, monthIndex) => {
-                    const closed = getMonthStripFlags(monthIndex, { budgetYear: DEFAULT_BUDGET_YEAR }).isArchived
-                    const editingOriginal =
-                      purchaseEditId != null &&
-                      stashSpending.find((item) => item.id === purchaseEditId)?.monthIndex === monthIndex
-                    return (
-                      <option key={label} value={label} disabled={closed && !editingOriginal}>
-                        {monthLongNameFromLabel(label)}
-                      </option>
-                    )
-                  })}
-                </select>
-              </label>
-              <label className="flex flex-col gap-1 text-[12px] font-medium text-slate-500">
-                Day
-                <input
-                  value={purchaseDay}
-                  onChange={(event) => setPurchaseDay(event.target.value.replace(/[^\d]/g, "").slice(0, 2))}
-                  inputMode="numeric"
-                  className={cn(
-                    "h-9 rounded-[2px] border border-slate-300 bg-white px-3 text-[13px] tabular-nums text-slate-800 outline-none focus:border-[#0087D2]",
-                    amountInter.className,
-                  )}
-                />
-              </label>
-            </div>
-            <div className="flex flex-col gap-1">
-              <span className="text-[12px] font-medium text-slate-500">Apply to</span>
-              <div className="inline-flex w-fit rounded-[2px] border border-slate-300 bg-white p-0.5">
-                {(
-                  [
-                    ["direct-stash", "Direct Stash"],
-                    ["timeline-bill", "Timeline Bill"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setPurchaseApplyTo(value)}
-                    className={cn(
-                      "cursor-pointer rounded-[2px] px-2.5 py-1.5 text-[12px] font-medium",
-                      purchaseApplyTo === value
-                        ? "bg-[#0087D2] font-semibold text-white"
-                        : "text-slate-500 hover:text-slate-700",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-          <DialogFooter className="gap-2 sm:justify-end">
-            <button
-              type="button"
-              onClick={() => setPurchaseOpen(false)}
-              className="cursor-pointer rounded-[2px] border border-slate-300 px-3 py-1.5 font-sans text-xs font-semibold text-slate-600 hover:bg-stone-50"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={saveStashSpending}
-              className="cursor-pointer rounded-[2px] border border-[#0087D2] bg-[#0087D2] px-3 py-1.5 font-sans text-xs font-semibold text-white hover:bg-[#006BB3]"
-            >
-              Save
-            </button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      {plannedSession ? (
+        <PlannedExpenseDialog
+          key={plannedSession.key}
+          open
+          onOpenChange={(open) => {
+            if (!open) setPlannedSession(null)
+          }}
+          itemId={plannedSession.id}
+          defaultMonthIndex={selectedMonthIndex}
+        />
+      ) : null}
 
       {cardModals.dialogs}
     </div>

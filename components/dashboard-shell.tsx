@@ -3,7 +3,7 @@
 import { usePathname } from "next/navigation"
 import { AppSidebar } from "@/components/app-sidebar"
 import { DashboardHeader } from "@/components/dashboard-header"
-import { PlannedStashSpendingProvider } from "@/lib/planned-stash-spending"
+import { LifeExtrasProvider } from "@/lib/life-extras"
 import { StashBalanceProvider } from "@/lib/stash-balance"
 import { cn } from "@/lib/utils"
 
@@ -23,7 +23,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     pathname.startsWith("/now/")
 
   return (
-    <PlannedStashSpendingProvider>
+    <LifeExtrasProvider>
     <StashBalanceProvider>
     <div className="flex min-h-screen flex-col items-center bg-[#B8D8EC] p-4">
       <div
@@ -67,6 +67,6 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
       <div className="h-16 shrink-0" aria-hidden />
     </div>
     </StashBalanceProvider>
-    </PlannedStashSpendingProvider>
+    </LifeExtrasProvider>
   )
 }

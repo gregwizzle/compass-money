@@ -1,17 +1,18 @@
-import { RoadmapWorkspace } from "@/app/(dashboard)/bills-and-income/roadmap-workspace"
-import { MONTH_LABELS, type MonthLabel } from "@/lib/budget-month"
+﻿import { redirect } from "next/navigation"
 
-type RoadmapPageProps = {
+type LegacyBillsAndIncomePageProps = {
   searchParams?: Promise<Record<string, string | string[] | undefined>>
 }
 
-export default async function RoadmapPage({ searchParams }: RoadmapPageProps) {
+/** Old route; keep a redirect so bookmarks still land on Roadmap. */
+export default async function LegacyBillsAndIncomePage({
+  searchParams,
+}: LegacyBillsAndIncomePageProps) {
   const params = (await searchParams) ?? {}
   const monthParamRaw = params.month
   const monthParam = Array.isArray(monthParamRaw) ? monthParamRaw[0] : monthParamRaw
-  const month = MONTH_LABELS.includes(monthParam as MonthLabel)
-    ? (monthParam as MonthLabel)
-    : undefined
-
-  return <RoadmapWorkspace initialMonth={month} />
+  if (typeof monthParam === "string" && monthParam.length > 0) {
+    redirect(`/roadmap?month=${encodeURIComponent(monthParam)}`)
+  }
+  redirect("/roadmap")
 }

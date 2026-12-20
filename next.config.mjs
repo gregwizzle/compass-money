@@ -2,9 +2,9 @@
 const nextConfig = {
   async redirects() {
     return [
-      { source: "/plan", destination: "/bills-and-income", permanent: true },
-      { source: "/roadmap", destination: "/bills-and-income", permanent: true },
-      { source: "/roadmap/:path*", destination: "/bills-and-income/:path*", permanent: true },
+      { source: "/plan", destination: "/roadmap", permanent: true },
+      { source: "/bills-and-income", destination: "/roadmap", permanent: true },
+      { source: "/bills-and-income/:path*", destination: "/roadmap/:path*", permanent: true },
       { source: "/timeline", destination: "/old", permanent: true },
       { source: "/timeline-2", destination: "/captains-chair", permanent: true },
       { source: "/timeline-2/:path*", destination: "/captains-chair/:path*", permanent: true },
